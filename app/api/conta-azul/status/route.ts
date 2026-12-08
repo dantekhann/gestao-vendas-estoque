@@ -1,0 +1,53 @@
+import { NextResponse } from "next/server";
+import { usuarioAtual, supabaseAdmin, NAO_AUTENTICADO } from "@/lib/conta-azul/infra";
+import { lerConfig } from "@/lib/conta-azul/config";
+
+export async function GET() {
+  if (!(await usuarioAtual())) {
+    return NextResponse.json(NAO_AUTENTICADO, { status: 401 });
+  }
+
+  const sb = supabaseAdmin();
+
+  try {
+    const config = await lerConfig();
+
+    const { count: total } = await sb
+      .from("vendas")
+      .select("id", { count: "exact", head: true })
+      .neq("forma_pagamento", "ORCAMENTO");
+
+    const { count: sincronizadas } = await sb
+      .from("vendas")
+      .select("id", { count: "exact", head: true })
+      .not("conta_azul_id", "is", null);
+
+    const { count: falhas } = await sb
+      .from("vendas")
+      .select("id", { count: "exact", head: true })
+      .eq("sync_status", "ERRO");
+
+    const { data: fila } = await sb
+      .from("vendas")
+      .select("id, cliente, valor_total, created_at, sync_status, sync_erro")
+      .is("conta_azul_id", null)
+      .neq("forma_pagamento", "ORCAMENTO")
+      .or("sync_status.is.null,sync_status.eq.ERRO")
+      .order("created_at", { ascending: true })
+      .limit(50);
+
+    return NextResponse.json({
+      config,
+      total: total ?? 0,
+      sincronizadas: sincronizadas ?? 0,
+      pendentes: fila?.length ?? 0,
+      falhas: falhas ?? 0,
+      fila: fila ?? [],
+    });
+  } catch (e: any) {
+    return NextResponse.json(
+      { erro: e?.message ?? "Falha ao carregar status." },
+      { status: 422 },
+    );
+  }
+}
