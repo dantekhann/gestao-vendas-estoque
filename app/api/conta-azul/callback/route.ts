@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/conta-azul/infra";
+import type { RespostaToken } from "@/lib/conta-azul/tipos";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -41,10 +42,11 @@ export async function GET(request: Request) {
     cache: "no-store",
   });
 
-  const texto = await res.text();
-  let t: any = null;
+    const texto = await res.text();
+  let t: RespostaToken | null = null;
+
   try {
-    t = texto ? JSON.parse(texto) : null;
+    t = texto ? (JSON.parse(texto) as RespostaToken) : null;
   } catch {
     t = null;
   }

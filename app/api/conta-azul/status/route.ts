@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { usuarioAtual, supabaseAdmin, NAO_AUTENTICADO } from "@/lib/conta-azul/infra";
 import { lerConfig } from "@/lib/conta-azul/config";
+import { mensagemDeErro } from "@/lib/conta-azul/http";
 
 export async function GET() {
   if (!(await usuarioAtual())) {
@@ -44,9 +45,9 @@ export async function GET() {
       falhas: falhas ?? 0,
       fila: fila ?? [],
     });
-  } catch (e: any) {
+  } catch (e: unknown) {
     return NextResponse.json(
-      { erro: e?.message ?? "Falha ao carregar status." },
+      { erro: mensagemDeErro(e, "Falha ao carregar status.") },
       { status: 422 },
     );
   }

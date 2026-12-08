@@ -30,8 +30,23 @@ export async function lerConfig(): Promise<ConfigCA> {
   };
 }
 
+// Grava só os campos presentes no patch. "conectado" é derivado do token
+// e nunca é escrito.
 export async function salvarConfig(patch: Partial<ConfigCA>) {
-  const { conectado: _ignorado, ...campos } = patch;
+  const campos: Record<string, string | boolean | null> = {};
+
+  if (patch.id_categoria !== undefined)
+    campos.id_categoria = patch.id_categoria;
+  if (patch.id_conta_financeira !== undefined)
+    campos.id_conta_financeira = patch.id_conta_financeira;
+  if (patch.id_centro_custo !== undefined)
+    campos.id_centro_custo = patch.id_centro_custo;
+  if (patch.id_cliente_padrao !== undefined)
+    campos.id_cliente_padrao = patch.id_cliente_padrao;
+  if (patch.usar_api_financeira !== undefined)
+    campos.usar_api_financeira = patch.usar_api_financeira;
+
+  if (Object.keys(campos).length === 0) return;
 
   const { error } = await supabaseAdmin()
     .from("conta_azul_config")

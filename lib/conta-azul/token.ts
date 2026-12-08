@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "./infra";
+import type { RespostaToken } from "./tipos";
 
 const AUTH = "https://auth.contaazul.com/oauth2/token";
 
@@ -28,15 +29,16 @@ async function renovar(refreshToken: string) {
     cache: "no-store",
   });
 
-  const texto = await res.text();
-  let dados: any = null;
+  const bruto = await res.text();
+  let dados: RespostaToken = {};
+
   try {
-    dados = texto ? JSON.parse(texto) : null;
+    dados = bruto ? (JSON.parse(bruto) as RespostaToken) : {};
   } catch {
-    dados = { raw: texto };
+    dados = {};
   }
 
-  return { ok: res.ok, status: res.status, dados };
+  return { ok: res.ok, status: res.status, dados, bruto };
 }
 
 async function lerLinha(): Promise<Linha | null> {
@@ -90,12 +92,14 @@ export async function obterAccessToken(): Promise<string> {
   }
 
   if (!r.ok) {
-    throw new Error(
-      `Falha ao renovar token (${r.status}): ${JSON.stringify(r.dados)}`,
-    );
+    throw new Error(`Falha ao renovar token (${r.status}): ${r.bruto}`);
   }
 
   const t = r.dados;
+
+  if (!t.access_token) {
+    throw new Error("Conta Azul não devolveu access_token.");
+  }
 
   await supabaseAdmin()
     .from("conta_azul_config")
@@ -109,5 +113,5 @@ export async function obterAccessToken(): Promise<string> {
     })
     .eq("id", 1);
 
-  return t.access_token as string;
+  return t.access_token;
 }

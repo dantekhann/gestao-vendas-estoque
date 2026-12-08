@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
-import { usuarioAtual, supabaseAdmin, NAO_AUTENTICADO } from "@/lib/conta-azul/infra";
-import { sincronizarVenda } from "@/lib/conta-azul/vendas";
+import {
+  usuarioAtual,
+  supabaseAdmin,
+  NAO_AUTENTICADO,
+} from "@/lib/conta-azul/infra";
+import { mensagemDeErro } from "@/lib/conta-azul/http";
+import { sincronizarVenda, type ResultadoSync } from "@/lib/conta-azul/vendas";
 
 export async function POST(request: Request) {
   if (!(await usuarioAtual())) {
@@ -26,13 +31,17 @@ export async function POST(request: Request) {
 
       if (error) throw new Error(error.message);
 
-      const resultado: any[] = [];
+      const resultado: ResultadoSync[] = [];
 
       for (const v of fila ?? []) {
         try {
           resultado.push(await sincronizarVenda(v.id));
-        } catch (e: any) {
-          resultado.push({ ok: false, vendaId: v.id, erro: e?.message });
+        } catch (e: unknown) {
+          resultado.push({
+            ok: false,
+            vendaId: v.id,
+            erro: mensagemDeErro(e),
+          });
         }
       }
 
@@ -54,9 +63,9 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json(await sincronizarVenda(vendaId));
-  } catch (e: any) {
+  } catch (e: unknown) {
     return NextResponse.json(
-      { ok: false, erro: e?.message ?? "Falha ao sincronizar." },
+      { ok: false, erro: mensagemDeErro(e, "Falha ao sincronizar.") },
       { status: 422 },
     );
   }

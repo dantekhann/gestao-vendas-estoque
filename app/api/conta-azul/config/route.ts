@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { usuarioAtual, NAO_AUTENTICADO } from "@/lib/conta-azul/infra";
 import { obterAccessToken } from "@/lib/conta-azul/token";
 import { lerConfig, salvarConfig } from "@/lib/conta-azul/config";
-import { caListar } from "@/lib/conta-azul/http";
+import { caListar, mensagemDeErro } from "@/lib/conta-azul/http";
+import { opcoesDe, type OpcaoCA } from "@/lib/conta-azul/tipos";
 
 export async function GET() {
   if (!(await usuarioAtual())) {
@@ -25,40 +26,31 @@ export async function GET() {
     const token = await obterAccessToken();
 
     const [categorias, contas, centros] = await Promise.all([
-      caListar<any>(token, "/v1/financeiro/categorias", {
+      caListar<OpcaoCA>(token, "/v1/financeiro/categorias", {
         params: { tipo: "RECEITA" },
       }),
-      caListar<any>(token, "/v1/conta-financeira", {
+      caListar<OpcaoCA>(token, "/v1/conta-financeira", {
         params: { apenas_ativo: true },
       }),
-      caListar<any>(token, "/v1/financeiro/centros-de-custo", {
+      caListar<OpcaoCA>(token, "/v1/financeiro/centros-de-custo", {
         params: { status: "ATIVO" },
       }),
     ]);
 
     return NextResponse.json({
       config,
-      categorias: (categorias.itens ?? []).map((c) => ({
-        id: c.id,
-        nome: c.nome ?? c.id,
-      })),
-      contas: (contas.itens ?? []).map((c) => ({
-        id: c.id,
-        nome: c.nome ?? c.id,
-      })),
-      centros: (centros.itens ?? []).map((c) => ({
-        id: c.id,
-        nome: c.nome ?? c.id,
-      })),
+      categorias: opcoesDe(categorias.itens),
+      contas: opcoesDe(contas.itens),
+      centros: opcoesDe(centros.itens),
       avisos: [
         categorias.ok ? null : `Categorias: ${categorias.erro}`,
         contas.ok ? null : `Contas: ${contas.erro}`,
         centros.ok ? null : `Centros de custo: ${centros.erro}`,
       ].filter(Boolean),
     });
-  } catch (e: any) {
+  } catch (e: unknown) {
     return NextResponse.json(
-      { erro: e?.message ?? "Falha ao consultar o Conta Azul." },
+      { erro: mensagemDeErro(e, "Falha ao consultar o Conta Azul.") },
       { status: 422 },
     );
   }
@@ -81,9 +73,9 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({ ok: true, config: await lerConfig() });
-  } catch (e: any) {
+  } catch (e: unknown) {
     return NextResponse.json(
-      { erro: e?.message ?? "Falha ao salvar." },
+      { erro: mensagemDeErro(e, "Falha ao salvar.") },
       { status: 422 },
     );
   }

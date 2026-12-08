@@ -23,7 +23,8 @@ function textoConsumo(nome: string, consumo: number): string {
 
 export default function BotaoProduzir() {
   const router = useRouter();
-  const supabase = createClient();
+  // Referência estável: o cliente deixa de ser recriado a cada render
+  const [supabase] = useState(() => createClient());
   const [aberto, setAberto] = useState(false);
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [receitas, setReceitas] = useState<Receita[]>([]);
@@ -33,18 +34,36 @@ export default function BotaoProduzir() {
   const [erro, setErro] = useState('');
   const [sucesso, setSucesso] = useState('');
 
+  // Reset no evento de abrir, não no efeito
+  function abrir() {
+    setErro('');
+    setSucesso('');
+    setDisplayId('');
+    setQtd(1);
+    setAberto(true);
+  }
+
   useEffect(() => {
     if (!aberto) return;
-    setErro(''); setSucesso(''); setDisplayId(''); setQtd(1);
-    (async () => {
+
+    let ativo = true;
+
+    void (async () => {
       const [{ data: prods }, { data: recs }] = await Promise.all([
         supabase.from('produtos').select('id, nome, estoque_atual').order('nome'),
         supabase.from('receitas_display').select('display_id, insumo_id, quantidade'),
       ]);
+
+      if (!ativo) return;
+
       setProdutos(prods ?? []);
       setReceitas(recs ?? []);
     })();
-  }, [aberto]);
+
+    return () => {
+      ativo = false;
+    };
+  }, [aberto, supabase]);
 
   const displays = produtos.filter((p) => receitas.some((r) => r.display_id === p.id));
   const receitaAtual = receitas.filter((r) => r.display_id === displayId);
@@ -69,7 +88,7 @@ export default function BotaoProduzir() {
   return (
     <>
       <button
-        onClick={() => setAberto(true)}
+        onClick={abrir}
         className="px-4 py-2 text-sm font-medium bg-purple-600 text-white hover:bg-purple-500 rounded-lg shadow-sm transition-colors cursor-pointer"
       >
         🏭 Produzir

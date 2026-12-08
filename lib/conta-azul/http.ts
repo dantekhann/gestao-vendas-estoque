@@ -1,24 +1,49 @@
 const BASE = "https://api-v2.contaazul.com";
 
-export type RespostaCA<T = any> = {
+export type Json = Record<string, unknown>;
+
+export type RespostaCA<T = unknown> = {
   ok: boolean;
   status: number;
   dados: T | null;
   erro?: string;
 };
 
-function extrairMensagem(dados: any, status: number): string {
+function comoObjeto(valor: unknown): Json {
+  return valor !== null && typeof valor === "object" ? (valor as Json) : {};
+}
+
+// Mensagem legível de qualquer coisa que tenha sido lançada como erro.
+export function mensagemDeErro(
+  erro: unknown,
+  padrao = "Erro desconhecido.",
+): string {
+  if (erro instanceof Error) return erro.message;
+  if (typeof erro === "string" && erro.trim()) return erro;
+
+  const obj = comoObjeto(erro);
+  for (const chave of ["message", "error", "mensagem"]) {
+    const valor = obj[chave];
+    if (typeof valor === "string" && valor.trim()) return valor;
+  }
+
+  return padrao;
+}
+
+function mensagemDaResposta(dados: unknown, status: number): string {
   if (typeof dados === "string" && dados.trim()) return dados;
-  return (
-    dados?.error ??
-    dados?.mensagem ??
-    dados?.message ??
-    `HTTP ${status}`
-  );
+
+  const obj = comoObjeto(dados);
+  for (const chave of ["error", "mensagem", "message"]) {
+    const valor = obj[chave];
+    if (typeof valor === "string" && valor.trim()) return valor;
+  }
+
+  return `HTTP ${status}`;
 }
 
 // Chamada única, com retry para 429 e 5xx. Não repete 4xx de negócio.
-export async function caFetch<T = any>(
+export async function caFetch<T = unknown>(
   token: string,
   caminho: string,
   init: RequestInit = {},
@@ -40,14 +65,15 @@ export async function caFetch<T = any>(
         },
         cache: "no-store",
       });
-    } catch (e: any) {
-      ultimoErro = `Falha de rede: ${e?.message ?? "desconhecida"}`;
+    } catch (e: unknown) {
+      ultimoErro = `Falha de rede: ${mensagemDeErro(e)}`;
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
       continue;
     }
 
     const texto = await res.text();
-    let dados: any = null;
+    let dados: unknown = null;
+
     if (texto) {
       try {
         dados = JSON.parse(texto);
@@ -56,17 +82,24 @@ export async function caFetch<T = any>(
       }
     }
 
-    if (res.ok) return { ok: true, status: res.status, dados };
+    if (res.ok) {
+      return { ok: true, status: res.status, dados: dados as T | null };
+    }
 
     ultimoStatus = res.status;
-    ultimoErro = extrairMensagem(dados, res.status);
+    ultimoErro = mensagemDaResposta(dados, res.status);
 
     if (res.status === 429 || res.status >= 500) {
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
       continue;
     }
 
-    return { ok: false, status: res.status, dados, erro: ultimoErro };
+    return {
+      ok: false,
+      status: res.status,
+      dados: dados as T | null,
+      erro: ultimoErro,
+    };
   }
 
   return { ok: false, status: ultimoStatus, dados: null, erro: ultimoErro };
@@ -78,8 +111,20 @@ export type OpcoesListagem = {
   params?: Record<string, string | number | boolean | undefined>;
 };
 
+function listaDe(dados: unknown): unknown[] {
+  const obj = comoObjeto(dados);
+  const bruto = obj.itens ?? obj.items;
+  return Array.isArray(bruto) ? bruto : [];
+}
+
+function totalDe(dados: unknown): number | null {
+  const obj = comoObjeto(dados);
+  const bruto = obj.itens_totais ?? obj.total;
+  return typeof bruto === "number" ? bruto : null;
+}
+
 // Percorre as páginas até esgotar. Aceita "itens" e "items" como array raiz.
-export async function caListar<T = any>(
+export async function caListar<T = unknown>(
   token: string,
   caminho: string,
   opcoes: OpcoesListagem = {},
@@ -98,14 +143,14 @@ export async function caListar<T = any>(
       if (valor !== undefined && valor !== "") qs.set(chave, String(valor));
     }
 
-    const r = await caFetch<any>(token, `${caminho}?${qs.toString()}`);
+    const r = await caFetch<unknown>(token, `${caminho}?${qs.toString()}`);
     if (!r.ok) return { ok: false, itens: acumulado, total, erro: r.erro };
 
-    const lista: T[] = r.dados?.itens ?? r.dados?.items ?? [];
+    const lista = listaDe(r.dados) as T[];
     acumulado.push(...lista);
 
-    const t = r.dados?.itens_totais ?? r.dados?.total ?? null;
-    if (typeof t === "number") total = t;
+    const t = totalDe(r.dados);
+    if (t !== null) total = t;
 
     if (lista.length < tamanhoPagina) break;
     if (total !== null && acumulado.length >= total) break;

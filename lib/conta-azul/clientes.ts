@@ -1,6 +1,7 @@
 import { caFetch, caListar } from "./http";
 import { supabaseAdmin } from "./infra";
 import { lerConfig } from "./config";
+import type { PessoaCA } from "./tipos";
 
 const normalizar = (s: string) =>
   s
@@ -27,19 +28,20 @@ export async function garantirClienteId(
 
   if (local?.conta_azul_id) return local.conta_azul_id as string;
 
-  const busca = await caListar<any>(token, "/v1/pessoas", {
+  const busca = await caListar<PessoaCA>(token, "/v1/pessoas", {
     tamanhoPagina: 50,
     maxPaginas: 3,
     params: { busca: nomeLimpo, tipo_perfil: "Cliente" },
   });
 
-  let id =
-    busca.ok &&
-    busca.itens.find((p) => normalizar(String(p?.nome ?? "")) === normalizar(nomeLimpo))
-      ?.id;
+  let id: string | undefined = busca.ok
+    ? busca.itens.find(
+        (p) => normalizar(String(p.nome ?? "")) === normalizar(nomeLimpo),
+      )?.id
+    : undefined;
 
   if (!id) {
-    const criada = await caFetch<any>(token, "/v1/pessoas", {
+    const criada = await caFetch<PessoaCA>(token, "/v1/pessoas", {
       method: "POST",
       body: JSON.stringify({
         nome: nomeLimpo,
@@ -47,7 +49,7 @@ export async function garantirClienteId(
         perfis: [{ tipo_perfil: "Cliente" }],
       }),
     });
-    if (criada.ok) id = criada.dados?.id ?? null;
+    if (criada.ok) id = criada.dados?.id;
   }
 
   if (!id) {
@@ -59,15 +61,11 @@ export async function garantirClienteId(
     );
   }
 
-  const idFinal = id as string;
-
   if (local?.id) {
-    await sb.from("clientes").update({ conta_azul_id: idFinal }).eq("id", local.id);
+    await sb.from("clientes").update({ conta_azul_id: id }).eq("id", local.id);
   } else {
-    await sb
-      .from("clientes")
-      .insert({ nome: nomeLimpo, conta_azul_id: idFinal });
+    await sb.from("clientes").insert({ nome: nomeLimpo, conta_azul_id: id });
   }
 
-  return idFinal;
+  return id;
 }

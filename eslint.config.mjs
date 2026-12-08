@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Assets estáticos: inclui bibliotecas de terceiros já minificadas,
+    // como o worker do pdfjs-dist. Lintá-las gera milhares de falsos
+    // positivos em uma única linha ilegível.
+    "public/**",
   ]),
 ]);
 

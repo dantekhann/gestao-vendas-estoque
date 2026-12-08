@@ -3,21 +3,27 @@ import { obterAccessToken } from "./token";
 import { supabaseAdmin, type SupabaseClient } from "./infra";
 import { lerConfig } from "./config";
 import { garantirClienteId } from "./clientes";
-import { montarPayloadVenda, dataISO, arred, type ProdutoMapa } from "./mapeamento";
+import {
+  montarPayloadVenda,
+  dataISO,
+  arred,
+  type ProdutoMapa,
+} from "./mapeamento";
 import { criarContaAReceber } from "./financeiro";
+import type { ProximoNumeroCA, VendaCA } from "./tipos";
 
 async function proximoNumero(
   token: string,
   sb: SupabaseClient,
 ): Promise<number> {
-  const r = await caFetch<any>(token, "/v1/venda/proximo-numero");
+  const r = await caFetch<ProximoNumeroCA>(token, "/v1/venda/proximo-numero");
 
   if (r.ok) {
     const bruto =
       r.dados?.numero ??
       r.dados?.proximo_numero ??
       r.dados?.proximoNumero ??
-      (typeof r.dados === "number" ? r.dados : null);
+      null;
 
     if (typeof bruto === "number" && Number.isFinite(bruto)) {
       return Math.trunc(bruto);
@@ -43,6 +49,7 @@ export type ResultadoSync = {
   numero?: number;
   ignorada?: string;
   aviso?: string;
+  erro?: string;
 };
 
 export async function sincronizarVenda(
@@ -133,7 +140,7 @@ export async function sincronizarVenda(
   });
 
   // 7. Envio
-  const r = await caFetch<any>(token, "/v1/venda", {
+  const r = await caFetch<VendaCA>(token, "/v1/venda", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -158,7 +165,6 @@ export async function sincronizarVenda(
   }
 
   const idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
-
   let aviso: string | undefined;
 
   // 8. Plano B opcional
@@ -202,5 +208,11 @@ export async function sincronizarVenda(
     })
     .eq("id", vendaId);
 
-  return { ok: true, vendaId, contaAzulId: idVendaCa ?? undefined, numero, aviso };
+  return {
+    ok: true,
+    vendaId,
+    contaAzulId: idVendaCa ?? undefined,
+    numero,
+    aviso,
+  };
 }

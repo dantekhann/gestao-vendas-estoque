@@ -439,10 +439,31 @@ export default function LancarVendaPage() {
         }
       }
 
+      // 6. Espelha no Conta Azul — orçamento não envia
+      let avisoSync = "";
+      if (!eOrcamento) {
+        try {
+          const res = await fetch("/api/conta-azul/sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ vendaId }),
+          });
+          const sync = await res.json().catch(() => null);
+          if (!res.ok) {
+            avisoSync = ` A venda foi salva, mas o Conta Azul recusou: ${
+              sync?.erro ?? res.status
+            }. Reprocesse na tela Conta Azul.`;
+          }
+        } catch {
+          avisoSync =
+            " A venda foi salva, mas não foi possível falar com o Conta Azul.";
+        }
+      }
+
       setSucesso(
         eOrcamento
           ? `Orçamento registrado para ${clienteFinalNome}: ${itens.length} item(ns), total ${formatarBRL(totalLiquido)}. Estoque NÃO descontado — use "Converter" no Histórico para virar venda.`
-          : `Venda registrada para ${clienteFinalNome}: ${itens.length} item(ns), total ${formatarBRL(totalLiquido)}. Estoque atualizado.`,
+          : `Venda registrada para ${clienteFinalNome}: ${itens.length} item(ns), total ${formatarBRL(totalLiquido)}. Estoque atualizado.${avisoSync}`,
       );
 
       setItens([]);

@@ -1,4 +1,5 @@
 import { caFetch } from "./http";
+import type { TituloCA } from "./tipos";
 import { TIPO_PAGAMENTO, arred } from "./mapeamento";
 
 // Plano B: cria o título diretamente no financeiro.
@@ -8,7 +9,7 @@ export async function criarContaAReceber(params: {
   token: string;
   vendaId: string;
   descricao: string;
-  data: string;          // YYYY-MM-DD
+  data: string;
   valor: number;
   observacao?: string | null;
   formaPagamento: string;
@@ -54,7 +55,7 @@ export async function criarContaAReceber(params: {
     },
   };
 
-  return caFetch<any>(token, "/v1/financeiro/contas-a-receber", {
+  return caFetch<TituloCA>(token, "/v1/financeiro/contas-a-receber", {
     method: "POST",
     body: JSON.stringify(payload),
   });

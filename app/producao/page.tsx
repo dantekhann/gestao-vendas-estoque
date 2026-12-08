@@ -15,7 +15,8 @@ type Mensagem = { tipo: "ok" | "info" | "erro"; texto: string } | null;
 
 export default function ProducaoPage() {
   const router = useRouter();
-  const supabase = createClient();
+  // Referência estável: o cliente deixa de ser recriado a cada render
+  const [supabase] = useState(() => createClient());
 
   const [metas, setMetas] = useState<MetaProducao[]>([]);
   const [valores, setValores] = useState<Record<string, string>>({});
@@ -23,13 +24,6 @@ export default function ProducaoPage() {
   const [salvandoId, setSalvandoId] = useState<string | null>(null);
   const [gerandoRelatorio, setGerandoRelatorio] = useState(false);
   const [mensagem, setMensagem] = useState<Mensagem>(null);
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      if (!data.user) router.replace("/login");
-      else setCarregando(false);
-    });
-  }, [supabase, router]);
 
   const carregar = useCallback(async () => {
     try {
@@ -57,9 +51,29 @@ export default function ProducaoPage() {
     }
   }, []);
 
+  // Autentica e carrega num único fluxo: nada de setState no corpo do efeito
   useEffect(() => {
-    if (!carregando) void carregar();
-  }, [carregando, carregar]);
+    let ativo = true;
+
+    void (async () => {
+      const { data } = await supabase.auth.getUser();
+      if (!ativo) return;
+
+      if (!data.user) {
+        router.replace("/login");
+        return;
+      }
+
+      await carregar();
+      if (!ativo) return;
+
+      setCarregando(false);
+    })();
+
+    return () => {
+      ativo = false;
+    };
+  }, [supabase, router, carregar]);
 
   async function enviarRelatorioWhatsApp() {
     setGerandoRelatorio(true);
@@ -212,7 +226,7 @@ export default function ProducaoPage() {
             </div>
           );
         })}
-</section>
+      </section>
 
       <HistoricoProducao />
     </main>

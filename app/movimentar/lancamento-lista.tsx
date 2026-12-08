@@ -1,6 +1,5 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { registarMovimentacaoEstoque } from "@/lib/estoque";
 import type { Produto } from "@/lib/types";
@@ -244,7 +243,6 @@ export default function LancamentoLista() {
     setFalhas([]);
   };
 
-  // useEffect manter apenas para silenciar lints caso não usado: removido
   const selecionadas = linhas.filter(
     (l) => l.incluir && l.produtoId && l.quantidade > 0,
   ).length;

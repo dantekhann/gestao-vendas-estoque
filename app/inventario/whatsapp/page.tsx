@@ -99,7 +99,8 @@ export default function InventarioWhatsAppPage() {
         itens: payload,
       });
       if (error) throw error;
-      const criados = (data ?? []).filter((r: any) => r.criado).length;
+            const linhas = (data ?? []) as { criado?: boolean }[];
+      const criados = linhas.filter((r) => r.criado).length;
       alert(
         `Inventário aplicado com sucesso! (${itensProcessados.length - criados} atualizados, ${criados} criados)`,
       );

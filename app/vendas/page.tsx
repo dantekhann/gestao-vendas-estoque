@@ -662,7 +662,7 @@ export default function VendasPage() {
               {ehOrcamento(vendaEditando.forma_pagamento) && (
                 <div className="p-3 bg-amber-950/40 border border-amber-700/40 text-amber-400 rounded-lg text-xs">
                   💡 Este registro é um <strong>orçamento</strong> (não
-                  descontou estoque). Ao salvar com forma real (ou "—"),
+                  descontou estoque). Ao salvar com forma real ou &quot;
                   converte em venda e desconta o estoque.
                 </div>
               )}

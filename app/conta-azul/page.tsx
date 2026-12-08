@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 type Opcao = { id: string; nome: string };
 
@@ -37,38 +37,76 @@ type Catalogo = {
   catalogo: { id: string; nome: string; sku: string }[];
 };
 
+type RespostaStatus = Status | { erro: string };
+
 const brl = (n: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(n);
+  new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(n);
 
 const card = "bg-slate-900 border border-slate-800 rounded-2xl p-5";
-const label = "block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1";
-const select = "w-full p-2.5 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 text-sm";
-const botao = "px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50";
+const label =
+  "block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1";
+const select =
+  "w-full p-2.5 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 text-sm";
+const botao =
+  "px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50";
+
+async function buscarStatus(): Promise<RespostaStatus> {
+  const r = await fetch("/api/conta-azul/status", { cache: "no-store" });
+  const d = await r.json();
+
+  if (!r.ok) return { erro: d?.erro ?? "Falha ao carregar status." };
+  return d as Status;
+}
 
 export default function ContaAzulPage() {
   const [status, setStatus] = useState<Status | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
-  const [opcoes, setOpcoes] = useState<{ categorias: Opcao[]; contas: Opcao[]; centros: Opcao[] }>({
-    categorias: [],
-    contas: [],
-    centros: [],
-  });
+  const [opcoes, setOpcoes] = useState<{
+    categorias: Opcao[];
+    contas: Opcao[];
+    centros: Opcao[];
+  }>({ categorias: [], contas: [], centros: [] });
   const [catalogo, setCatalogo] = useState<Catalogo | null>(null);
   const [manual, setManual] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
 
-  const carregarStatus = useCallback(async () => {
-    const r = await fetch("/api/conta-azul/status", { cache: "no-store" });
-    const d = await r.json();
-    if (!r.ok) return setMsg(d.erro ?? "Falha ao carregar status.");
-    setStatus(d);
-    setConfig(d.config);
+  useEffect(() => {
+    let ativo = true;
+
+    void (async () => {
+      const d = await buscarStatus();
+      if (!ativo) return;
+
+      if ("erro" in d) {
+        setMsg(d.erro);
+        return;
+      }
+
+      setStatus(d);
+      setConfig(d.config);
+    })();
+
+    return () => {
+      ativo = false;
+    };
   }, []);
 
-  useEffect(() => {
-    carregarStatus();
-  }, [carregarStatus]);
+  // Usado apenas em handlers, nunca dentro de um efeito.
+  async function carregarStatus() {
+    const d = await buscarStatus();
+
+    if ("erro" in d) {
+      setMsg(d.erro);
+      return;
+    }
+
+    setStatus(d);
+    setConfig(d.config);
+  }
 
   async function carregarOpcoes() {
     setOcupado("opcoes");
@@ -97,7 +135,7 @@ export default function ContaAzulPage() {
       body: JSON.stringify(config),
     });
     const d = await r.json();
-    setMsg(r.ok ? "Configuração salva." : d.erro ?? "Falha ao salvar.");
+    setMsg(r.ok ? "Configuração salva." : (d.erro ?? "Falha ao salvar."));
     setOcupado(null);
     carregarStatus();
   }
@@ -120,7 +158,9 @@ export default function ContaAzulPage() {
       body: JSON.stringify({ aplicar: true }),
     });
     const d = await r.json();
-    setMsg(r.ok ? `${d.vinculados?.length ?? 0} produto(s) vinculado(s).` : d.erro);
+    setMsg(
+      r.ok ? `${d.vinculados?.length ?? 0} produto(s) vinculado(s).` : d.erro,
+    );
     if (r.ok) setCatalogo(d);
     setOcupado(null);
     carregarStatus();
@@ -131,7 +171,10 @@ export default function ContaAzulPage() {
       .filter(([, ca]) => ca)
       .map(([produto_id, conta_azul_id]) => ({ produto_id, conta_azul_id }));
 
-    if (vinculos.length === 0) return setMsg("Selecione ao menos um produto.");
+    if (vinculos.length === 0) {
+      setMsg("Selecione ao menos um produto.");
+      return;
+    }
 
     setOcupado("manual");
     const r = await fetch("/api/conta-azul/catalogo", {
@@ -160,7 +203,10 @@ export default function ContaAzulPage() {
     else if (d.processadas !== undefined) {
       setMsg(`${d.sucesso} enviada(s), ${d.falhas} com erro.`);
     } else {
-      setMsg(d.ignorada ?? `Enviada. Número ${d.numero ?? "—"}.${d.aviso ? ` ${d.aviso}` : ""}`);
+      setMsg(
+        d.ignorada ??
+          `Enviada. Número ${d.numero ?? "—"}.${d.aviso ? ` ${d.aviso}` : ""}`,
+      );
     }
 
     setOcupado(null);
@@ -224,12 +270,16 @@ export default function ContaAzulPage() {
                 className={select}
                 value={config?.id_categoria ?? ""}
                 onChange={(e) =>
-                  setConfig((c) => (c ? { ...c, id_categoria: e.target.value } : c))
+                  setConfig((c) =>
+                    c ? { ...c, id_categoria: e.target.value } : c,
+                  )
                 }
               >
                 <option value="">—</option>
                 {opcoes.categorias.map((o) => (
-                  <option key={o.id} value={o.id}>{o.nome}</option>
+                  <option key={o.id} value={o.id}>
+                    {o.nome}
+                  </option>
                 ))}
               </select>
             </div>
@@ -247,7 +297,9 @@ export default function ContaAzulPage() {
               >
                 <option value="">—</option>
                 {opcoes.contas.map((o) => (
-                  <option key={o.id} value={o.id}>{o.nome}</option>
+                  <option key={o.id} value={o.id}>
+                    {o.nome}
+                  </option>
                 ))}
               </select>
             </div>
@@ -265,7 +317,9 @@ export default function ContaAzulPage() {
               >
                 <option value="">—</option>
                 {opcoes.centros.map((o) => (
-                  <option key={o.id} value={o.id}>{o.nome}</option>
+                  <option key={o.id} value={o.id}>
+                    {o.nome}
+                  </option>
                 ))}
               </select>
             </div>
@@ -284,15 +338,23 @@ export default function ContaAzulPage() {
             Também criar o título em Contas a Receber pela API
           </label>
           <p className="text-[11px] text-slate-500 mt-1">
-            Deixe desmarcado se a venda aprovada já gera o título. Marcado nos dois
-            lugares, o valor entra duplicado.
+            Deixe desmarcado se a venda aprovada já gera o título. Marcado nos
+            dois lugares, o valor entra duplicado.
           </p>
 
           <div className="flex flex-wrap gap-2 mt-4">
-            <button className={botao} onClick={carregarOpcoes} disabled={ocupado !== null}>
+            <button
+              className={botao}
+              onClick={carregarOpcoes}
+              disabled={ocupado !== null}
+            >
               {ocupado === "opcoes" ? "Carregando…" : "Carregar opções"}
             </button>
-            <button className={botao} onClick={salvar} disabled={ocupado !== null}>
+            <button
+              className={botao}
+              onClick={salvar}
+              disabled={ocupado !== null}
+            >
               {ocupado === "config" ? "Salvando…" : "Salvar configuração"}
             </button>
           </div>
@@ -304,7 +366,11 @@ export default function ContaAzulPage() {
           </h2>
 
           <div className="flex flex-wrap gap-2 mb-3">
-            <button className={botao} onClick={compararCatalogo} disabled={ocupado !== null}>
+            <button
+              className={botao}
+              onClick={compararCatalogo}
+              disabled={ocupado !== null}
+            >
               {ocupado === "catalogo" ? "Comparando…" : "Comparar catálogos"}
             </button>
             <button
@@ -338,7 +404,10 @@ export default function ContaAzulPage() {
                     Vínculo manual
                   </p>
                   {catalogo.semMatch.map((p) => (
-                    <div key={p.id} className="flex flex-wrap gap-2 items-center">
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap gap-2 items-center"
+                    >
                       <span className="text-slate-300 text-xs flex-1 min-w-[180px]">
                         {p.nome} {p.sku ? `(${p.sku})` : ""}
                       </span>
@@ -358,8 +427,14 @@ export default function ContaAzulPage() {
                       </select>
                     </div>
                   ))}
-                  <button className={botao} onClick={aplicarManual} disabled={ocupado !== null}>
-                    {ocupado === "manual" ? "Salvando…" : "Salvar vínculos selecionados"}
+                  <button
+                    className={botao}
+                    onClick={aplicarManual}
+                    disabled={ocupado !== null}
+                  >
+                    {ocupado === "manual"
+                      ? "Salvando…"
+                      : "Salvar vínculos selecionados"}
                   </button>
                 </div>
               )}
@@ -393,7 +468,10 @@ export default function ContaAzulPage() {
                     {new Date(v.created_at).toLocaleDateString("pt-BR")}
                   </div>
                   {v.sync_erro && (
-                    <div className="text-red-400 mt-1 max-w-md truncate" title={v.sync_erro}>
+                    <div
+                      className="text-red-400 mt-1 max-w-md truncate"
+                      title={v.sync_erro}
+                    >
                       {v.sync_erro}
                     </div>
                   )}
