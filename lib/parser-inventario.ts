@@ -233,7 +233,7 @@ export function formatarTitleCase(texto: string): string {
 // ── API Etapa 2: nome oficial por apelidos ──
 export function sugerirNomeOficial(
   nomeOriginal: string,
-
+  _nomeNormalizado: string,
 ): string {
   const t = normalizar(nomeOriginal);
 

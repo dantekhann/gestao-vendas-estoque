@@ -1,6 +1,7 @@
 import { caFetch } from "./http";
 import { obterAccessToken } from "./token";
-import { supabaseAdmin, type SupabaseClient } from "./infra";
+import { supabaseAdmin } from "./infra";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { lerConfig } from "./config";
 import { garantirClienteId } from "./clientes";
 import {
