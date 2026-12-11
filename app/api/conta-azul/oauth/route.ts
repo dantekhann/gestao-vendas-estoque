@@ -18,7 +18,8 @@ export async function GET() {
   }
 
   const state = randomUUID();
-  const url = new URL("https://auth.contaazul.com/oauth2/authorize");
+
+  const url = new URL("https://auth.contaazul.com/login");
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", clientId);
   url.searchParams.set("redirect_uri", redirectUri);
