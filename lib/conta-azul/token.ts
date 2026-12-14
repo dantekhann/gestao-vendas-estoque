@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "./infra";
 import type { RespostaToken } from "./tipos";
 
-const AUTH = "https://auth.contaazul.com/oauth2/token";
+const AUTH = "https://api-v2.contaazul.com/oauth/token";
 
 type Linha = {
   access_token: string | null;

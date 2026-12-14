@@ -70,7 +70,7 @@ export async function GET(request: Request) {
 
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
 
-  const res = await fetch("https://auth.contaazul.com/oauth2/token", {
+    const res = await fetch("https://api-v2.contaazul.com/oauth/token", {
     method: "POST",
     headers: {
       Authorization: `Basic ${basic}`,
