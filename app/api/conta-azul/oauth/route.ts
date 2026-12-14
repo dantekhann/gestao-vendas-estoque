@@ -13,20 +13,24 @@ export async function GET() {
   if (!clientId || !redirectUri) {
     return NextResponse.json(
       { erro: "CA_CLIENT_ID e CA_REDIRECT_URI precisam estar definidos." },
-      { status: 500 },
+      { status: 500 }
     );
   }
 
   const state = randomUUID();
 
-  const url = new URL("https://auth.contaazul.com/login");
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", clientId);
-  url.searchParams.set("redirect_uri", redirectUri);
-  url.searchParams.set("state", state);
-  url.searchParams.set("scope", "openid profile aws.cognito.signin.user.admin");
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    state,
+    scope: "openid profile aws.cognito.signin.user.admin",
+  });
 
-  const res = NextResponse.redirect(url.toString());
+  const res = NextResponse.redirect(
+    `https://login.contaazul.com/#/oauth/authorize?${params.toString()}`
+  );
+
   res.cookies.set("ca_oauth_state", state, {
     httpOnly: true,
     secure: true,
