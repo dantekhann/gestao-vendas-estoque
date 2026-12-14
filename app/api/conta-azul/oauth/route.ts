@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { usuarioAtual } from "@/lib/conta-azul/infra";
+import { supabaseAdmin, usuarioAtual } from "@/lib/conta-azul/infra";
 
 export async function GET() {
   if (!(await usuarioAtual())) {
@@ -19,6 +19,31 @@ export async function GET() {
 
   const state = randomUUID();
 
+  const { data, error } = await supabaseAdmin()
+    .from("conta_azul_config")
+    .update({
+      oauth_state: state,
+      oauth_state_expira_em: new Date(
+        Date.now() + 30 * 60 * 1000
+      ).toISOString(),
+    })
+    .eq("id", 1)
+    .select("id");
+
+  if (error) {
+    return NextResponse.json(
+      { erro: `Falha ao gravar o state: ${error.message}` },
+      { status: 500 }
+    );
+  }
+
+  if (!data || data.length === 0) {
+    return NextResponse.json(
+      { erro: "Nenhuma linha de conta_azul_config com id = 1 para atualizar." },
+      { status: 500 }
+    );
+  }
+
   const params = new URLSearchParams({
     response_type: "code",
     client_id: clientId,
@@ -27,17 +52,7 @@ export async function GET() {
     scope: "openid profile aws.cognito.signin.user.admin",
   });
 
-  const res = NextResponse.redirect(
+  return NextResponse.redirect(
     `https://login.contaazul.com/#/oauth/authorize?${params.toString()}`
   );
-
-  res.cookies.set("ca_oauth_state", state, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 600,
-  });
-
-  return res;
 }

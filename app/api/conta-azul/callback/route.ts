@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/conta-azul/infra";
 import type { RespostaToken } from "@/lib/conta-azul/tipos";
 
@@ -16,17 +15,38 @@ export async function GET(request: Request) {
     return NextResponse.redirect(destino);
   }
 
-  const cookieStore = await cookies();
-  const esperado = cookieStore.get("ca_oauth_state")?.value;
+  const { data: cfg, error: erroCfg } = await supabaseAdmin()
+    .from("conta_azul_config")
+    .select("oauth_state, oauth_state_expira_em")
+    .eq("id", 1)
+    .single();
 
-  if (!esperado || esperado !== state) {
+  if (erroCfg) {
+    destino.searchParams.set("ca", `erro:db_${erroCfg.code ?? "leitura"}`);
+    return NextResponse.redirect(destino);
+  }
+
+  const stateValido =
+    !!cfg?.oauth_state &&
+    cfg.oauth_state === state &&
+    !!cfg.oauth_state_expira_em &&
+    new Date(cfg.oauth_state_expira_em) > new Date();
+
+  if (!stateValido) {
     destino.searchParams.set("ca", "erro:state_invalido");
     return NextResponse.redirect(destino);
   }
 
-  const basic = Buffer.from(
-    `${process.env.CA_CLIENT_ID}:${process.env.CA_CLIENT_SECRET}`,
-  ).toString("base64");
+  const clientId = process.env.CA_CLIENT_ID;
+  const clientSecret = process.env.CA_CLIENT_SECRET;
+  const redirectUri = process.env.CA_REDIRECT_URI;
+
+  if (!clientId || !clientSecret || !redirectUri) {
+    destino.searchParams.set("ca", "erro:config");
+    return NextResponse.redirect(destino);
+  }
+
+  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
 
   const res = await fetch("https://auth.contaazul.com/oauth2/token", {
     method: "POST",
@@ -37,12 +57,12 @@ export async function GET(request: Request) {
     body: new URLSearchParams({
       grant_type: "authorization_code",
       code,
-      redirect_uri: process.env.CA_REDIRECT_URI!,
+      redirect_uri: redirectUri,
     }),
     cache: "no-store",
   });
 
-    const texto = await res.text();
+  const texto = await res.text();
   let t: RespostaToken | null = null;
 
   try {
@@ -51,27 +71,31 @@ export async function GET(request: Request) {
     t = null;
   }
 
-  if (!res.ok || !t?.refresh_token) {
+  if (!res.ok || !t?.access_token || !t?.refresh_token) {
     destino.searchParams.set("ca", `erro:token_${res.status}`);
     return NextResponse.redirect(destino);
   }
 
-  await supabaseAdmin()
+  const { error: erroUpdate } = await supabaseAdmin()
     .from("conta_azul_config")
     .update({
       access_token: t.access_token,
       refresh_token: t.refresh_token,
       access_token_expira_em: new Date(
-        Date.now() + (Number(t.expires_in) || 3600) * 1000,
+        Date.now() + (Number(t.expires_in) || 3600) * 1000
       ).toISOString(),
       conectado_em: new Date().toISOString(),
       atualizado_em: new Date().toISOString(),
+      oauth_state: null,
+      oauth_state_expira_em: null,
     })
     .eq("id", 1);
 
-  destino.searchParams.set("ca", "conectado");
+  if (erroUpdate) {
+    destino.searchParams.set("ca", `erro:db_${erroUpdate.code ?? "update"}`);
+    return NextResponse.redirect(destino);
+  }
 
-  const final = NextResponse.redirect(destino);
-  final.cookies.delete("ca_oauth_state");
-  return final;
+  destino.searchParams.set("ca", "conectado");
+  return NextResponse.redirect(destino);
 }
