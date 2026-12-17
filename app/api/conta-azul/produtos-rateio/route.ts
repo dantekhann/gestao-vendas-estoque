@@ -12,9 +12,24 @@ const normalizar = (s: string) =>
   s
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    // Uniformiza hífen, en dash, em dash e meia-risca num só caractere.
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+
+// Remove o prefixo do plano de contas: "3.01.02.01 - Yerba 30g (Caixa)"
+// vira "yerba 30g (caixa)". Nome que não começa com código fica inteiro.
+function nomeDaCategoria(nome: string): string {
+  const normalizado = normalizar(nome);
+  const partes = normalizado.split(/\s*-\s*/);
+
+  const primeiraEhCodigo = /^\d[\d.]*$/.test(partes[0] ?? "");
+  const util =
+    primeiraEhCodigo && partes.length > 1 ? partes.slice(1) : partes;
+
+  return util.join(" - ").trim();
+}
 
 export async function GET() {
   if (!(await usuarioAtual())) {
@@ -101,20 +116,28 @@ export async function POST(request: Request) {
         if (c.id && nome) porNome.set(normalizar(nome), c);
       }
 
-      const casados: { produto_id: string; nome: string; categoria_id: string; categoria: string }[] = [];
-      const semMatch: { produto_id: string; nome: string; sku: string | null }[] = [];
+      const casados: {
+        produto_id: string;
+        nome: string;
+        categoria_id: string;
+        categoria: string;
+      }[] = [];
+      const semMatch: { produto_id: string; nome: string; sku: string | null }[] =
+        [];
 
       for (const p of produtos.data ?? []) {
         if (p.conta_azul_categoria_id) continue;
 
         const nomeProduto = String(p.nome);
-        // O plano de contas usa "3.01.02.01 – Yerba 30g (Caixa)"; o produto é
-        // "Yerba Tabaco 30g (Caixa)". Casa pelo trecho entre o traço e o parêntese.
+        const produtoNormalizado = normalizar(nomeProduto);
+
+        // 1) nome idêntico; 2) nome da categoria contido no nome do produto.
+        // O piso de 4 caracteres evita que uma sigla case com meio catálogo.
         const alvo =
-          porNome.get(normalizar(nomeProduto)) ??
+          porNome.get(produtoNormalizado) ??
           [...porNome.entries()].find(([chave]) => {
-            const trecho = chave.split(" – ").pop() ?? chave;
-            return trecho && normalizar(nomeProduto).includes(trecho);
+            const trecho = nomeDaCategoria(chave);
+            return trecho.length >= 4 && produtoNormalizado.includes(trecho);
           })?.[1];
 
         if (alvo?.id) {
