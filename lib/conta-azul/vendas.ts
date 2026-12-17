@@ -10,6 +10,7 @@ import {
   arred,
   type ProdutoMapa,
 } from "./mapeamento";
+import { montarRateio, type LinhaRateio } from "./rateio";
 import { criarContaAReceber } from "./financeiro";
 import type { ProximoNumeroCA, VendaCA } from "./tipos";
 
@@ -48,6 +49,7 @@ export type ResultadoSync = {
   vendaId: string;
   contaAzulId?: string;
   numero?: number;
+  rateio?: LinhaRateio[];
   ignorada?: string;
   aviso?: string;
   erro?: string;
@@ -90,12 +92,14 @@ export async function sincronizarVenda(
   if (errItens) throw new Error(`Falha ao ler itens: ${errItens.message}`);
   if (!itens?.length) throw new Error("Venda sem itens.");
 
-  // 3. Produtos e vínculo obrigatório
+  // 3. Produtos: vínculo com o catálogo E categoria/centro do rateio
   const ids = [...new Set(itens.map((i) => i.produto_id))];
 
   const { data: produtosDb, error: errProd } = await sb
     .from("produtos")
-    .select("id, nome, conta_azul_id")
+    .select(
+      "id, nome, conta_azul_id, conta_azul_categoria_id, conta_azul_centro_custo_id",
+    )
     .in("id", ids);
 
   if (errProd) throw new Error(`Falha ao ler produtos: ${errProd.message}`);
@@ -122,11 +126,42 @@ export async function sincronizarVenda(
     );
   }
 
-  // 5. Cliente e número
+  // 5. Rateio por item (só faz sentido quando o título é criado pela API)
+  const centroPadrao = config.id_centro_custo_padrao ?? config.id_centro_custo;
+
+  let rateio: LinhaRateio[] = [];
+
+  if (config.usar_api_financeira) {
+    const base = itens.map((i) => {
+      const p = (produtosDb ?? []).find((x) => x.id === i.produto_id);
+      return {
+        nome: String(p?.nome ?? i.produto_id),
+        subtotal: Number(i.subtotal) || 0,
+        id_categoria: p?.conta_azul_categoria_id ?? null,
+        id_centro_custo: p?.conta_azul_centro_custo_id ?? null,
+      };
+    });
+
+    const resultado = montarRateio(base, Number(venda.valor_total), {
+      id_categoria: config.id_categoria,
+      id_centro_custo: centroPadrao,
+    });
+
+    if (resultado.semCategoria.length > 0) {
+      throw new Error(
+        `Produtos sem categoria de rateio: ${resultado.semCategoria.join(", ")}. ` +
+          `Defina a categoria em cada produto (aba Rateio de produtos) ou uma categoria padrão.`,
+      );
+    }
+
+    rateio = resultado.linhas;
+  }
+
+  // 6. Cliente e número
   const idCliente = await garantirClienteId(token, String(venda.cliente));
   const numero = await proximoNumero(token, sb);
 
-  // 6. Payload
+  // 7. Payload
   const payload = montarPayloadVenda({
     venda,
     itens,
@@ -136,11 +171,11 @@ export async function sincronizarVenda(
     config: {
       id_categoria: config.id_categoria,
       id_conta_financeira: config.id_conta_financeira,
-      id_centro_custo: config.id_centro_custo,
+      id_centro_custo: centroPadrao,
     },
   });
 
-  // 7. Envio
+  // 8. Envio
   const r = await caFetch<VendaCA>(token, "/v1/venda", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -168,8 +203,8 @@ export async function sincronizarVenda(
   const idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
   let aviso: string | undefined;
 
-  // 8. Plano B opcional
-  if (config.usar_api_financeira && config.id_categoria) {
+  // 9. Título financeiro com rateio
+  if (config.usar_api_financeira && rateio.length > 0) {
     const fin = await criarContaAReceber({
       token,
       vendaId,
@@ -179,8 +214,9 @@ export async function sincronizarVenda(
       observacao: venda.observacao,
       formaPagamento: String(venda.forma_pagamento),
       idCliente,
-      idCategoria: config.id_categoria,
       idContaFinanceira: config.id_conta_financeira,
+      rateio,
+      parcelas: Number(venda.parcelas ?? 1),
     });
 
     await sb.from("conta_azul_envios").insert({
@@ -193,11 +229,11 @@ export async function sincronizarVenda(
     });
 
     if (!fin.ok) {
-      aviso = `Venda criada, mas o título financeiro falhou (${fin.status}): ${fin.erro}`;
+      aviso = `Venda criada, mas o título com rateio falhou (${fin.status}): ${fin.erro}`;
     }
   }
 
-  // 9. Estado final
+  // 10. Estado final
   await sb
     .from("vendas")
     .update({
@@ -214,6 +250,7 @@ export async function sincronizarVenda(
     vendaId,
     contaAzulId: idVendaCa ?? undefined,
     numero,
+    rateio,
     aviso,
   };
 }

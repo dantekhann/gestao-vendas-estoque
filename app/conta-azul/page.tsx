@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import RateioProdutos from "./RateioProdutos";
 
 type Opcao = { id: string; nome: string };
 
@@ -8,6 +9,7 @@ type Config = {
   id_categoria: string | null;
   id_conta_financeira: string | null;
   id_centro_custo: string | null;
+  id_centro_custo_padrao: string | null;
   id_cliente_padrao: string | null;
   usar_api_financeira: boolean;
   conectado: boolean;
@@ -37,7 +39,19 @@ type Catalogo = {
   catalogo: { id: string; nome: string; sku: string }[];
 };
 
+type ResultadoSync = {
+  sucesso?: number;
+  falhas?: number;
+  ignorada?: string;
+  numero?: number;
+  aviso?: string;
+  rateio?: { id_categoria: string; valor: number }[];
+  erro?: string;
+};
+
 type RespostaStatus = Status | { erro: string };
+
+type Aviso = { texto: string; tipo: "ok" | "erro" } | null;
 
 const brl = (n: number) =>
   new Intl.NumberFormat("pt-BR", {
@@ -56,7 +70,6 @@ const botao =
 async function buscarStatus(): Promise<RespostaStatus> {
   const r = await fetch("/api/conta-azul/status", { cache: "no-store" });
   const d = await r.json();
-
   if (!r.ok) return { erro: d?.erro ?? "Falha ao carregar status." };
   return d as Status;
 }
@@ -71,8 +84,20 @@ export default function ContaAzulPage() {
   }>({ categorias: [], contas: [], centros: [] });
   const [catalogo, setCatalogo] = useState<Catalogo | null>(null);
   const [manual, setManual] = useState<Record<string, string>>({});
-  const [msg, setMsg] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<Aviso>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
+
+  const carregarStatus = useCallback(async () => {
+    const d = await buscarStatus();
+
+    if ("erro" in d) {
+      setAviso({ texto: d.erro, tipo: "erro" });
+      return;
+    }
+
+    setStatus(d);
+    setConfig(d.config);
+  }, []);
 
   useEffect(() => {
     let ativo = true;
@@ -82,7 +107,7 @@ export default function ContaAzulPage() {
       if (!ativo) return;
 
       if ("erro" in d) {
-        setMsg(d.erro);
+        setAviso({ texto: d.erro, tipo: "erro" });
         return;
       }
 
@@ -95,75 +120,92 @@ export default function ContaAzulPage() {
     };
   }, []);
 
-  // Usado apenas em handlers, nunca dentro de um efeito.
-  async function carregarStatus() {
-    const d = await buscarStatus();
-
-    if ("erro" in d) {
-      setMsg(d.erro);
-      return;
-    }
-
-    setStatus(d);
-    setConfig(d.config);
-  }
-
   async function carregarOpcoes() {
     setOcupado("opcoes");
-    setMsg(null);
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/config", { cache: "no-store" });
     const d = await r.json();
-    if (!r.ok) setMsg(d.erro ?? "Falha ao carregar opções.");
-    else {
+
+    if (!r.ok) {
+      setAviso({ texto: d.erro ?? "Falha ao carregar opções.", tipo: "erro" });
+    } else {
       setOpcoes({
         categorias: d.categorias ?? [],
         contas: d.contas ?? [],
         centros: d.centros ?? [],
       });
-      if (d.avisos?.length) setMsg(d.avisos.join(" | "));
+
+      if (d.avisos?.length) {
+        setAviso({ texto: d.avisos.join(" | "), tipo: "erro" });
+      }
     }
+
     setOcupado(null);
   }
 
   async function salvar() {
     if (!config) return;
+
     setOcupado("config");
-    setMsg(null);
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
     });
     const d = await r.json();
-    setMsg(r.ok ? "Configuração salva." : (d.erro ?? "Falha ao salvar."));
+
+    setAviso(
+      r.ok
+        ? { texto: "Configuração salva.", tipo: "ok" }
+        : { texto: d.erro ?? "Falha ao salvar.", tipo: "erro" },
+    );
+
     setOcupado(null);
-    carregarStatus();
+    void carregarStatus();
   }
 
   async function compararCatalogo() {
     setOcupado("catalogo");
-    setMsg(null);
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/catalogo", { cache: "no-store" });
     const d = await r.json();
-    if (!r.ok) setMsg(d.erro ?? "Falha ao comparar catálogos.");
-    else setCatalogo(d);
+
+    if (!r.ok) {
+      setAviso({ texto: d.erro ?? "Falha ao comparar catálogos.", tipo: "erro" });
+    } else {
+      setCatalogo(d);
+    }
+
     setOcupado(null);
   }
 
   async function aplicarAuto() {
     setOcupado("auto");
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/catalogo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ aplicar: true }),
     });
     const d = await r.json();
-    setMsg(
-      r.ok ? `${d.vinculados?.length ?? 0} produto(s) vinculado(s).` : d.erro,
-    );
-    if (r.ok) setCatalogo(d);
+
+    if (r.ok) {
+      setCatalogo(d);
+      setAviso({
+        texto: `${d.vinculados?.length ?? 0} produto(s) vinculado(s).`,
+        tipo: "ok",
+      });
+    } else {
+      setAviso({ texto: d.erro ?? "Falha ao vincular.", tipo: "erro" });
+    }
+
     setOcupado(null);
-    carregarStatus();
+    void carregarStatus();
   }
 
   async function aplicarManual() {
@@ -172,46 +214,67 @@ export default function ContaAzulPage() {
       .map(([produto_id, conta_azul_id]) => ({ produto_id, conta_azul_id }));
 
     if (vinculos.length === 0) {
-      setMsg("Selecione ao menos um produto.");
+      setAviso({ texto: "Selecione ao menos um produto.", tipo: "erro" });
       return;
     }
 
     setOcupado("manual");
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/catalogo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ vinculos }),
     });
     const d = await r.json();
-    setMsg(r.ok ? `${d.aplicados?.length ?? 0} vínculo(s) salvo(s).` : d.erro);
+
+    setAviso(
+      r.ok
+        ? { texto: `${d.aplicados?.length ?? 0} vínculo(s) salvo(s).`, tipo: "ok" }
+        : { texto: d.erro ?? "Falha ao salvar vínculos.", tipo: "erro" },
+    );
+
     setManual({});
     setOcupado(null);
-    compararCatalogo();
+    void compararCatalogo();
   }
 
   async function sincronizar(payload: Record<string, unknown>, rotulo: string) {
     setOcupado(rotulo);
-    setMsg(null);
+    setAviso(null);
+
     const r = await fetch("/api/conta-azul/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const d = await r.json();
+    const d = (await r.json()) as ResultadoSync;
 
-    if (!r.ok || d.erro) setMsg(d.erro ?? "Falha ao sincronizar.");
-    else if (d.processadas !== undefined) {
-      setMsg(`${d.sucesso} enviada(s), ${d.falhas} com erro.`);
+    if (!r.ok || d.erro) {
+      setAviso({ texto: d.erro ?? "Falha ao sincronizar.", tipo: "erro" });
+    } else if (d.sucesso !== undefined) {
+      setAviso({
+        texto: `${d.sucesso} enviada(s), ${d.falhas ?? 0} com erro.`,
+        tipo: d.falhas ? "erro" : "ok",
+      });
     } else {
-      setMsg(
-        d.ignorada ??
-          `Enviada. Número ${d.numero ?? "—"}.${d.aviso ? ` ${d.aviso}` : ""}`,
-      );
+      const linhas = d.rateio?.length ?? 0;
+      setAviso({
+        texto:
+          d.ignorada ??
+          `Enviada. Número ${d.numero ?? "—"}.` +
+            (linhas > 0 ? ` Rateio com ${linhas} linha(s).` : "") +
+            (d.aviso ? ` ${d.aviso}` : ""),
+        tipo: d.aviso ? "erro" : "ok",
+      });
     }
 
     setOcupado(null);
-    carregarStatus();
+    void carregarStatus();
   }
+
+  const semCategoriaRateio =
+    config?.usar_api_financeira && !config?.id_categoria;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 py-12 px-4 sm:px-6 lg:px-8">
@@ -231,9 +294,15 @@ export default function ContaAzulPage() {
           </a>
         </header>
 
-        {msg && (
-          <div className="bg-slate-900 border border-emerald-800 text-emerald-300 text-sm rounded-xl p-3">
-            {msg}
+        {aviso && (
+          <div
+            className={`text-sm rounded-xl p-3 border ${
+              aviso.tipo === "ok"
+                ? "bg-slate-900 border-emerald-800 text-emerald-300"
+                : "bg-slate-900 border-red-800 text-red-300"
+            }`}
+          >
+            {aviso.texto}
           </div>
         )}
 
@@ -263,9 +332,9 @@ export default function ContaAzulPage() {
             Configuração
           </h2>
 
-          <div className="grid sm:grid-cols-3 gap-3">
+          <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <span className={label}>Categoria (receita)</span>
+              <span className={label}>Categoria padrão (receita)</span>
               <select
                 className={select}
                 value={config?.id_categoria ?? ""}
@@ -305,13 +374,13 @@ export default function ContaAzulPage() {
             </div>
 
             <div>
-              <span className={label}>Centro de custo</span>
+              <span className={label}>Centro de custo padrão</span>
               <select
                 className={select}
-                value={config?.id_centro_custo ?? ""}
+                value={config?.id_centro_custo_padrao ?? ""}
                 onChange={(e) =>
                   setConfig((c) =>
-                    c ? { ...c, id_centro_custo: e.target.value } : c,
+                    c ? { ...c, id_centro_custo_padrao: e.target.value } : c,
                   )
                 }
               >
@@ -322,6 +391,26 @@ export default function ContaAzulPage() {
                   </option>
                 ))}
               </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Usado quando o produto não tem centro de custo próprio.
+              </p>
+            </div>
+
+            <div>
+              <span className={label}>Cliente padrão (UUID)</span>
+              <input
+                className={select}
+                value={config?.id_cliente_padrao ?? ""}
+                onChange={(e) =>
+                  setConfig((c) =>
+                    c ? { ...c, id_cliente_padrao: e.target.value } : c,
+                  )
+                }
+                placeholder="Opcional"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Usado quando o cliente não existe e não pode ser criado.
+              </p>
             </div>
           </div>
 
@@ -338,9 +427,16 @@ export default function ContaAzulPage() {
             Também criar o título em Contas a Receber pela API
           </label>
           <p className="text-[11px] text-slate-500 mt-1">
-            Deixe desmarcado se a venda aprovada já gera o título. Marcado nos
-            dois lugares, o valor entra duplicado.
+            Necessário para enviar categoria e centro de custo por produto. Se a
+            venda aprovada já gera o título sozinha, o valor entra duplicado.
           </p>
+
+          {semCategoriaRateio && (
+            <p className="text-[11px] text-amber-400 mt-2">
+              O rateio exige uma categoria. Defina a categoria padrão acima ou a
+              categoria de cada produto.
+            </p>
+          )}
 
           <div className="flex flex-wrap gap-2 mt-4">
             <button
@@ -403,6 +499,7 @@ export default function ContaAzulPage() {
                   <p className="text-xs uppercase tracking-wider text-slate-500">
                     Vínculo manual
                   </p>
+
                   {catalogo.semMatch.map((p) => (
                     <div
                       key={p.id}
@@ -427,6 +524,7 @@ export default function ContaAzulPage() {
                       </select>
                     </div>
                   ))}
+
                   <button
                     className={botao}
                     onClick={aplicarManual}
@@ -443,16 +541,20 @@ export default function ContaAzulPage() {
         </section>
 
         <section className={card}>
+          <RateioProdutos />
+        </section>
+
+        <section className={card}>
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-3">
             Pendências
           </h2>
 
           <button
             className={`${botao} mb-3`}
-            onClick={() => sincronizar({ pendentes: 20 }, "lote")}
+            onClick={() => sincronizar({ pendentes: 5 }, "lote")}
             disabled={ocupado !== null}
           >
-            {ocupado === "lote" ? "Enviando…" : "Reprocessar 20 pendentes"}
+            {ocupado === "lote" ? "Enviando…" : "Reprocessar 5 pendentes"}
           </button>
 
           <div className="space-y-2">
@@ -476,6 +578,7 @@ export default function ContaAzulPage() {
                     </div>
                   )}
                 </div>
+
                 <button
                   className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50"
                   onClick={() => sincronizar({ vendaId: v.id }, v.id)}

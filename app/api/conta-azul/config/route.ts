@@ -68,6 +68,7 @@ export async function POST(request: Request) {
       id_categoria: corpo.id_categoria || null,
       id_conta_financeira: corpo.id_conta_financeira || null,
       id_centro_custo: corpo.id_centro_custo || null,
+      id_centro_custo_padrao: corpo.id_centro_custo_padrao || null,
       id_cliente_padrao: corpo.id_cliente_padrao || null,
       usar_api_financeira: Boolean(corpo.usar_api_financeira),
     });

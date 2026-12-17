@@ -19,6 +19,17 @@ export function dataISO(valor: string | Date): string {
   }).format(d);
 }
 
+// Soma meses preservando o dia quando possível (31/01 + 1 mês → último dia de fev).
+export function somarMeses(data: string, meses: number): string {
+  const [ano, mes, dia] = data.split("-").map(Number);
+  if (!ano || !mes || !dia) return data;
+
+  const d = new Date(Date.UTC(ano, mes - 1 + meses, dia));
+  if (d.getUTCDate() !== dia) d.setUTCDate(0);
+
+  return d.toISOString().slice(0, 10);
+}
+
 export type VendaLocal = {
   id: string;
   cliente: string;
@@ -29,6 +40,7 @@ export type VendaLocal = {
   desconto?: number | null;
   tarifa?: number | null;
   frete?: number | null;
+  parcelas?: number | null;
 };
 
 export type ItemLocal = {
@@ -77,6 +89,10 @@ export function montarPayloadVenda(params: {
     deducoesInformadas > 0 ? deducoesInformadas : Math.max(0, diferenca);
 
   const tipoPagamento = TIPO_PAGAMENTO[venda.forma_pagamento];
+  const quantidadeParcelas = Math.min(
+    Math.max(Math.trunc(Number(venda.parcelas) || 1), 1),
+    24,
+  );
 
   return {
     id_cliente: idClienteContaAzul,
@@ -107,14 +123,26 @@ export function montarPayloadVenda(params: {
     condicao_pagamento: {
       ...(tipoPagamento ? { tipo_pagamento: tipoPagamento } : {}),
       id_conta_financeira: config.id_conta_financeira,
-      opcao_condicao_pagamento: "À vista",
-      parcelas: [
-        {
-          data_vencimento: dataVenda,
-          valor: arred(Number(venda.valor_total)),
-          descricao: "Parcela 1",
-        },
-      ],
+      opcao_condicao_pagamento:
+        quantidadeParcelas > 1 ? `${quantidadeParcelas}x` : "À vista",
+      parcelas: Array.from({ length: quantidadeParcelas }, (_, idx) => ({
+        data_vencimento: somarMeses(dataVenda, idx),
+        valor: valorParcela(Number(venda.valor_total), quantidadeParcelas, idx),
+        descricao: `Parcela ${idx + 1}`,
+      })),
     },
   };
+}
+
+// Divide o total em parcelas iguais, com a sobra de centavos na primeira.
+export function valorParcela(
+  total: number,
+  quantidade: number,
+  indice: number,
+): number {
+  const centavosTotal = Math.round(Number(total) * 100);
+  const base = Math.floor(centavosTotal / quantidade);
+  const sobra = centavosTotal - base * quantidade;
+  const centavos = base + (indice < sobra ? 1 : 0);
+  return centavos / 100;
 }
