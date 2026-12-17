@@ -13,13 +13,15 @@ export async function GET() {
   try {
     const config = await lerConfig();
 
+    // A chave é "avisos" (plural), que é o que o painel lê. Com "aviso" no
+    // singular, esta mensagem nunca aparecia na tela.
     if (!config.conectado) {
       return NextResponse.json({
         config,
         categorias: [],
         contas: [],
         centros: [],
-        aviso: "Conta Azul ainda não autorizada.",
+        avisos: ["Conta Azul ainda não autorizada. Clique em Conectar."],
       });
     }
 

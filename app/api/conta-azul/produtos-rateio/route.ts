@@ -138,16 +138,26 @@ export async function POST(request: Request) {
       if (!categorias.ok) throw new Error(`Categorias: ${categorias.erro}`);
       if (produtos.error) throw new Error(produtos.error.message);
 
-      // Índice por chave de busca: sem o código do plano de contas, sem
-      // parênteses e sem pontuação.
-      const porChave = new Map<string, OpcaoCA>();
+      // Lista por chave: duas categorias com o mesmo nome depois de remover o
+      // código do plano de contas não podem se sobrescrever. Com um Map
+      // simples, o produto recebia a última da lista sem qualquer aviso.
+      const porChave = new Map<string, OpcaoCA[]>();
       for (const c of categorias.itens) {
         const nome = String(c.nome ?? "");
         if (!c.id || !nome) continue;
 
         const chave = chaveDeBusca(nome);
-        if (chave) porChave.set(chave, c);
+        if (!chave) continue;
+
+        const atual = porChave.get(chave);
+        if (atual) atual.push(c);
+        else porChave.set(chave, [c]);
       }
+
+      // Só devolve quando existir exatamente um candidato. Categoria ambígua
+      // vai para "sem correspondência" e o usuário corrige à mão.
+      const unica = (lista: OpcaoCA[] | undefined) =>
+        lista && lista.length === 1 ? lista[0] : undefined;
 
       const casados: {
         produto_id: string;
@@ -169,25 +179,25 @@ export async function POST(request: Request) {
         const produtoChave = chaveDeBusca(nomeProduto);
 
         // 1) chave idêntica
-        let alvo = porChave.get(produtoChave);
+        let alvo = unica(porChave.get(produtoChave));
 
         // 2) chave da categoria contida no nome do produto.
         //    O piso de 5 caracteres evita que uma sigla case com meio catálogo.
         if (!alvo && produtoChave) {
-          for (const [chave, opcao] of porChave) {
+          for (const [chave, lista] of porChave) {
             if (chave.length >= 5 && produtoChave.includes(chave)) {
-              alvo = opcao;
-              break;
+              alvo = unica(lista);
+              if (alvo) break;
             }
           }
         }
 
         // 3) nome do produto contido na chave da categoria.
         if (!alvo && produtoChave.length >= 5) {
-          for (const [chave, opcao] of porChave) {
+          for (const [chave, lista] of porChave) {
             if (chave.includes(produtoChave)) {
-              alvo = opcao;
-              break;
+              alvo = unica(lista);
+              if (alvo) break;
             }
           }
         }
@@ -209,6 +219,7 @@ export async function POST(request: Request) {
       }
 
       const falhas: { produto_id: string; erro: string }[] = [];
+      const aplicados: string[] = [];
 
       if (aplicar && casados.length > 0) {
         for (const c of casados) {
@@ -217,17 +228,25 @@ export async function POST(request: Request) {
             .update({ conta_azul_categoria_id: c.categoria_id })
             .eq("id", c.produto_id);
 
-          if (error)
-            falhas.push({ produto_id: c.produto_id, erro: error.message });
+          if (error) falhas.push({ produto_id: c.produto_id, erro: error.message });
+          else aplicados.push(c.produto_id);
         }
       }
 
+      // "totalCasados" reflete o que realmente foi gravado quando aplicar=true.
+      // Sem isso, a tela somava as falhas como sucesso.
+      const comFalha = new Set(falhas.map((f) => f.produto_id));
+      const gravados = aplicar
+        ? casados.filter((c) => !comFalha.has(c.produto_id))
+        : casados;
+
       return NextResponse.json({
         aplicar,
-        casados,
+        casados: gravados,
         semMatch,
-        totalCasados: casados.length,
+        totalCasados: gravados.length,
         totalSemMatch: semMatch.length,
+        totalCorrespondencias: casados.length,
         falhas,
       });
     }
