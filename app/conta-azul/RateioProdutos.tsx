@@ -22,6 +22,9 @@ type Resumo = {
 
 type Rascunho = { categoria_id: string; centro_id: string };
 
+const botao =
+  "px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50";
+
 export default function RateioProdutos() {
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [categorias, setCategorias] = useState<Opcao[]>([]);
@@ -157,17 +160,20 @@ export default function RateioProdutos() {
     }
   };
 
+  const ocupado = salvando || carregando;
+
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-semibold uppercase tracking-wide">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300">
           Rateio de produtos
         </h2>
 
         {resumo && (
-          <span className="text-xs opacity-70">
+          <span className="text-[11px] text-slate-500">
             {resumo.comCategoria}/{resumo.total} com categoria •{" "}
             {resumo.semCategoria} sem categoria
+            {resumo.semVinculo > 0 ? ` • ${resumo.semVinculo} sem vínculo CA` : ""}
           </span>
         )}
       </div>
@@ -176,8 +182,8 @@ export default function RateioProdutos() {
         <button
           type="button"
           onClick={() => void preencherPorNome(false)}
-          disabled={salvando || carregando}
-          className="rounded border px-3 py-1 text-sm disabled:opacity-50"
+          disabled={ocupado}
+          className={botao}
         >
           Comparar por nome
         </button>
@@ -185,8 +191,8 @@ export default function RateioProdutos() {
         <button
           type="button"
           onClick={() => void preencherPorNome(true)}
-          disabled={salvando || carregando}
-          className="rounded border px-3 py-1 text-sm disabled:opacity-50"
+          disabled={ocupado}
+          className={botao}
         >
           Aplicar por nome
         </button>
@@ -194,8 +200,8 @@ export default function RateioProdutos() {
         <button
           type="button"
           onClick={() => void salvar()}
-          disabled={salvando || pendentes.length === 0}
-          className="rounded border px-3 py-1 text-sm disabled:opacity-50"
+          disabled={ocupado || pendentes.length === 0}
+          className={botao}
         >
           {pendentes.length > 0
             ? `Salvar ${pendentes.length} alteração(ões)`
@@ -206,23 +212,23 @@ export default function RateioProdutos() {
           value={busca}
           onChange={(ev) => setBusca(ev.target.value)}
           placeholder="Filtrar por nome ou SKU"
-          className="ml-auto rounded border px-3 py-1 text-sm"
+          className="ml-auto w-full sm:w-64 p-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 text-sm placeholder:text-slate-600"
         />
       </div>
 
       {mensagem && (
-        <p className="rounded border border-yellow-400/50 bg-yellow-400/10 px-3 py-2 text-xs">
+        <p className="rounded-lg border border-amber-800 bg-amber-950/40 px-3 py-2 text-xs text-amber-300">
           {mensagem}
         </p>
       )}
 
-      <div className="max-h-96 overflow-auto rounded border">
+      <div className="max-h-96 overflow-auto rounded-xl border border-slate-800">
         <table className="w-full text-sm">
-          <thead className="sticky top-0 bg-black/5 text-left text-xs uppercase">
+          <thead className="sticky top-0 bg-slate-900 text-left text-[11px] uppercase tracking-wider text-slate-400">
             <tr>
-              <th className="px-3 py-2">Produto</th>
-              <th className="px-3 py-2">Categoria</th>
-              <th className="px-3 py-2">Centro de custo</th>
+              <th className="px-3 py-2 font-semibold">Produto</th>
+              <th className="px-3 py-2 font-semibold">Categoria</th>
+              <th className="px-3 py-2 font-semibold">Centro de custo</th>
             </tr>
           </thead>
           <tbody>
@@ -230,18 +236,20 @@ export default function RateioProdutos() {
               const r = rascunho[p.id];
               const categoria =
                 r?.categoria_id ?? p.conta_azul_categoria_id ?? "";
-              const centro =
-                r?.centro_id ?? p.conta_azul_centro_custo_id ?? "";
+              const centro = r?.centro_id ?? p.conta_azul_centro_custo_id ?? "";
 
               return (
-                <tr key={p.id} className="border-t">
-                  <td className="px-3 py-2">
+                <tr
+                  key={p.id}
+                  className="border-t border-slate-800 hover:bg-slate-800/40"
+                >
+                  <td className="px-3 py-2 text-slate-200">
                     {p.nome}
                     {p.sku ? (
-                      <span className="ml-2 text-xs opacity-60">{p.sku}</span>
+                      <span className="ml-2 text-xs text-slate-500">{p.sku}</span>
                     ) : null}
                     {!p.conta_azul_id && (
-                      <span className="ml-2 text-xs text-yellow-700">
+                      <span className="ml-2 text-xs text-amber-400">
                         sem vínculo CA
                       </span>
                     )}
@@ -252,7 +260,7 @@ export default function RateioProdutos() {
                       onChange={(ev) =>
                         alterar(p.id, "categoria_id", ev.target.value)
                       }
-                      className="w-full rounded border px-2 py-1"
+                      className="w-full p-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 text-xs"
                     >
                       <option value="">Selecione...</option>
                       {categorias.map((c) => (
@@ -268,7 +276,7 @@ export default function RateioProdutos() {
                       onChange={(ev) =>
                         alterar(p.id, "centro_id", ev.target.value)
                       }
-                      className="w-full rounded border px-2 py-1"
+                      className="w-full p-2 border border-slate-700 rounded-lg bg-slate-950 text-slate-100 text-xs"
                     >
                       <option value="">Padrão</option>
                       {centros.map((c) => (
@@ -284,7 +292,10 @@ export default function RateioProdutos() {
 
             {filtrados.length === 0 && (
               <tr>
-                <td colSpan={3} className="px-3 py-6 text-center text-xs opacity-70">
+                <td
+                  colSpan={3}
+                  className="px-3 py-6 text-center text-xs text-slate-500"
+                >
                   {carregando ? "Carregando..." : "Nenhum produto encontrado."}
                 </td>
               </tr>
@@ -292,6 +303,6 @@ export default function RateioProdutos() {
           </tbody>
         </table>
       </div>
-    </section>
+    </div>
   );
 }

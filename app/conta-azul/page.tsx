@@ -15,20 +15,23 @@ type Config = {
   conectado: boolean;
 };
 
+type FilaItem = {
+  id: string;
+  cliente: string;
+  valor_total: number;
+  created_at: string;
+  sync_status: string | null;
+  sync_erro: string | null;
+};
+
 type Status = {
   config: Config;
   total: number;
   sincronizadas: number;
   pendentes: number;
   falhas: number;
-  fila: {
-    id: string;
-    cliente: string;
-    valor_total: number;
-    created_at: string;
-    sync_status: string | null;
-    sync_erro: string | null;
-  }[];
+  emEnvio: number;
+  fila: FilaItem[];
 };
 
 type Catalogo = {
@@ -310,12 +313,13 @@ export default function ContaAzulPage() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-3">
             Situação
           </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
             {[
               ["Vendas", status?.total ?? 0],
               ["Sincronizadas", status?.sincronizadas ?? 0],
               ["Pendentes", status?.pendentes ?? 0],
               ["Com erro", status?.falhas ?? 0],
+              ["Em envio", status?.emEnvio ?? 0],
             ].map(([rotulo, valor]) => (
               <div key={String(rotulo)} className="bg-slate-950 rounded-xl p-3">
                 <div className="text-xl font-bold text-white">{valor}</div>
