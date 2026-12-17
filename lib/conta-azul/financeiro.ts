@@ -14,6 +14,8 @@ const FORMATO_RATEIO: "ANINHADO" | "PLANO" = "ANINHADO";
 // Só envie se a API reclamar que o campo é obrigatório.
 const INCLUIR_PORCENTAGEM = false;
 
+const MAX_PARCELAS = 24;
+
 export type CentroCustoRateio = {
   id_centro_custo: string;
   valor: number;
@@ -97,19 +99,34 @@ export function agruparRateio(
 
   if (ordem.length === 0) return [];
 
-  // O total do título manda: qualquer diferença cai na maior categoria.
+  // O total do título manda: qualquer diferença é redistribuída na proporção.
   const alvo = centavos(totalTitulo);
   const bases = ordem.map((id) => grupos.get(id)?.centavos ?? 0);
   const valoresCategoria = distribuicao(bases, alvo);
   const porcentagensCategoria = distribuicao(valoresCategoria, 10000);
 
-  return ordem.map((idCategoria, i) => {
+  const saida: CategoriaRateio[] = [];
+
+  ordem.forEach((idCategoria, i) => {
     const g = grupos.get(idCategoria)!;
     const valorCategoria = valoresCategoria[i];
+
+    // Categoria zerada pelo arredondamento sai do payload: linha de R$ 0,00
+    // é recusada pela validação e não representa nada. Remover zero não
+    // desalinha a soma, porque zero não contribuía.
+    if (valorCategoria <= 0) return;
 
     const basesCentro = g.ordemCentros.map((id) => g.centros.get(id) ?? 0);
     const valoresCentro = distribuicao(basesCentro, valorCategoria);
     const porcentagensCentro = distribuicao(valoresCentro, 10000);
+
+    const centros = g.ordemCentros
+      .map((idCentro, j) => ({
+        id: idCentro,
+        centavos: valoresCentro[j],
+        porcentagemCentavos: porcentagensCentro[j],
+      }))
+      .filter((c) => c.centavos > 0);
 
     const no: CategoriaRateio = {
       id_categoria: idCategoria,
@@ -120,25 +137,65 @@ export function agruparRateio(
       no.porcentagem = arred(porcentagensCategoria[i] / 100);
     }
 
-    if (g.ordemCentros.length === 1) {
-      no.id_centro_custo = g.ordemCentros[0];
-    } else if (g.ordemCentros.length > 1) {
-      no.centros_de_custo = g.ordemCentros.map((idCentro, j) => ({
-        id_centro_custo: idCentro,
-        valor: arred(valoresCentro[j] / 100),
+    if (centros.length === 1) {
+      no.id_centro_custo = centros[0].id;
+    } else if (centros.length > 1) {
+      no.centros_de_custo = centros.map((c) => ({
+        id_centro_custo: c.id,
+        valor: arred(c.centavos / 100),
         ...(INCLUIR_PORCENTAGEM
-          ? { porcentagem: arred(porcentagensCentro[j] / 100) }
+          ? { porcentagem: arred(c.porcentagemCentavos / 100) }
           : {}),
       }));
     }
 
-    return no;
+    saida.push(no);
   });
+
+  return saida;
 }
 
-function formatarRateio(linhas: LinhaRateio[], total: number) {
-  if (FORMATO_RATEIO === "PLANO") return linhas;
-  return agruparRateio(linhas, total);
+const somaCentavos = (itens: { valor: number }[]) =>
+  itens.reduce((s, i) => s + centavos(i.valor), 0);
+
+// Monta o rateio no formato configurado e confere que ele fecha no total do
+// título. Rateio em aberto faz a API recusar o lançamento inteiro.
+function fecharRateio(linhas: LinhaRateio[], total: number) {
+  const alvo = centavos(total);
+
+  if (FORMATO_RATEIO === "PLANO") {
+    const plano = linhas.filter((l) => centavos(l.valor) > 0);
+
+    if (plano.length === 0) {
+      throw new Error("Rateio vazio: nenhuma linha com valor para enviar.");
+    }
+
+    const soma = somaCentavos(plano);
+    if (soma !== alvo) {
+      throw new Error(
+        `Rateio não fecha: as linhas somam ${(soma / 100).toFixed(2)} ` +
+          `e o título vale ${(alvo / 100).toFixed(2)}.`,
+      );
+    }
+
+    return plano;
+  }
+
+  const arvore = agruparRateio(linhas, total);
+
+  if (arvore.length === 0) {
+    throw new Error("Rateio vazio: nenhuma categoria com valor para enviar.");
+  }
+
+  const soma = somaCentavos(arvore);
+  if (soma !== alvo) {
+    throw new Error(
+      `Rateio não fecha: as categorias somam ${(soma / 100).toFixed(2)} ` +
+        `e o título vale ${(alvo / 100).toFixed(2)}.`,
+    );
+  }
+
+  return arvore;
 }
 
 // Cria o título em Contas a Receber com o rateio por item.
@@ -171,12 +228,23 @@ export async function criarContaAReceber(params: {
     parcelas,
   } = params;
 
-  const metodo = TIPO_PAGAMENTO[formaPagamento];
   const total = arred(valor);
+
+  if (!(total > 0)) {
+    throw new Error(`Título com valor inválido (${valor}). Nada foi enviado.`);
+  }
+
+  if (!idContaFinanceira) {
+    throw new Error("Conta financeira não definida. Nada foi enviado.");
+  }
+
+  const metodo = TIPO_PAGAMENTO[formaPagamento];
   const quantidade = Math.min(
     Math.max(Math.trunc(Number(parcelas) || 1), 1),
-    24,
+    MAX_PARCELAS,
   );
+
+  const rateioFinal = fecharRateio(rateio, total);
 
   const condicao_pagamento = {
     parcelas: Array.from({ length: quantidade }, (_, idx) => ({
@@ -198,7 +266,7 @@ export async function criarContaAReceber(params: {
     // Chave de idempotência do seu lado: evita duplicidade em reenvio
     referencia_externa: `venda:${vendaId}`,
     // Rateio do lançamento inteiro (não por parcela), como a própria tela avisa.
-    rateio: formatarRateio(rateio, total),
+    rateio: rateioFinal,
     condicao_pagamento,
   };
 

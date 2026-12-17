@@ -56,15 +56,17 @@ export function lockExpiradoEm(agora = Date.now()): string {
 
 type Marca = {
   sync_status: string;
-  sync_erro: null;
+  sync_erro: string | null;
   sync_lock_em: string;
 };
 
 // Toma o lock da venda. Só um processo consegue; o resto é recusado.
-// São três tentativas porque cada estado de origem tem uma condição própria.
+// Cada estado de origem tem uma condição própria, e não dá para juntar:
+// o UPDATE condicional é o que garante exclusão mútua no Postgres.
 async function travarVenda(
   sb: SupabaseClient,
   vendaId: string,
+  jaNoErp: boolean,
 ): Promise<boolean> {
   const agora = new Date();
   const marca: Marca = {
@@ -72,46 +74,75 @@ async function travarVenda(
     sync_erro: null,
     sync_lock_em: agora.toISOString(),
   };
-
   const expirado = lockExpiradoEm(agora.getTime());
 
-  // 1) Venda nunca enviada ou com erro anterior.
-  const { data: livre, error: e1 } = await sb
+  if (!jaNoErp) {
+    // 1) Venda nunca enviada ou com erro anterior.
+    const { data: livre, error: e1 } = await sb
+      .from("vendas")
+      .update(marca)
+      .eq("id", vendaId)
+      .is("conta_azul_id", null)
+      .or("sync_status.is.null,sync_status.eq.ERRO")
+      .select("id");
+
+    if (e1) throw new Error(`Falha ao travar a venda: ${e1.message}`);
+    if (livre?.length) return true;
+
+    // 2) Lock antigo, de um processo que morreu no meio do envio.
+    const { data: vencido, error: e2 } = await sb
+      .from("vendas")
+      .update(marca)
+      .eq("id", vendaId)
+      .is("conta_azul_id", null)
+      .eq("sync_status", "ENVIANDO")
+      .lt("sync_lock_em", expirado)
+      .select("id");
+
+    if (e2) throw new Error(`Falha ao travar a venda: ${e2.message}`);
+    if (vencido?.length) return true;
+
+    // 3) Enviando sem data de lock: estado herdado de versão anterior.
+    const { data: semData, error: e3 } = await sb
+      .from("vendas")
+      .update(marca)
+      .eq("id", vendaId)
+      .is("conta_azul_id", null)
+      .eq("sync_status", "ENVIANDO")
+      .is("sync_lock_em", null)
+      .select("id");
+
+    if (e3) throw new Error(`Falha ao travar a venda: ${e3.message}`);
+    return Boolean(semData?.length);
+  }
+
+  // 4) Venda já existe no Conta Azul e falta o título com rateio.
+  //    Aceita ERRO (falha anterior) e SINCRONIZADO (estado herdado da versão
+  //    que marcava como sincronizada mesmo com o título falhando). Recriar o
+  //    título é seguro: a venda não é reenviada.
+  const { data: retomada, error: e4 } = await sb
     .from("vendas")
     .update(marca)
     .eq("id", vendaId)
-    .is("conta_azul_id", null)
-    .or("sync_status.is.null,sync_status.eq.ERRO")
+    .not("conta_azul_id", "is", null)
+    .in("sync_status", ["ERRO", "SINCRONIZADO"])
     .select("id");
 
-  if (e1) throw new Error(`Falha ao travar a venda: ${e1.message}`);
-  if (livre?.length) return true;
+  if (e4) throw new Error(`Falha ao travar a venda: ${e4.message}`);
+  if (retomada?.length) return true;
 
-  // 2) Lock antigo, de um processo que morreu no meio do envio.
-  const { data: vencido, error: e2 } = await sb
+  // 5) Retomada com lock vencido: processo anterior morreu no meio do título.
+  const { data: retomadaVencida, error: e5 } = await sb
     .from("vendas")
     .update(marca)
     .eq("id", vendaId)
-    .is("conta_azul_id", null)
+    .not("conta_azul_id", "is", null)
     .eq("sync_status", "ENVIANDO")
     .lt("sync_lock_em", expirado)
     .select("id");
 
-  if (e2) throw new Error(`Falha ao travar a venda: ${e2.message}`);
-  if (vencido?.length) return true;
-
-  // 3) Enviando sem data de lock: estado herdado de versão anterior.
-  const { data: semData, error: e3 } = await sb
-    .from("vendas")
-    .update(marca)
-    .eq("id", vendaId)
-    .is("conta_azul_id", null)
-    .eq("sync_status", "ENVIANDO")
-    .is("sync_lock_em", null)
-    .select("id");
-
-  if (e3) throw new Error(`Falha ao travar a venda: ${e3.message}`);
-  return Boolean(semData?.length);
+  if (e5) throw new Error(`Falha ao travar a venda: ${e5.message}`);
+  return Boolean(retomadaVencida?.length);
 }
 
 async function liberarComErro(
@@ -127,6 +158,28 @@ async function liberarComErro(
       sync_lock_em: null,
     })
     .eq("id", vendaId);
+}
+
+// Confere no log de envios se o título desta venda já foi criado.
+// Evita duplicar o título quando o reenvio acontece depois de uma resposta
+// perdida (timeout ou 5xx).
+async function tituloJaCriado(
+  sb: SupabaseClient,
+  vendaId: string,
+): Promise<boolean> {
+  const { data, error } = await sb
+    .from("conta_azul_envios")
+    .select("id")
+    .eq("venda_id", vendaId)
+    .eq("operacao", "FINANCEIRO")
+    .eq("status", "OK")
+    .limit(1);
+
+  if (error) {
+    throw new Error(`Falha ao conferir envios anteriores: ${error.message}`);
+  }
+
+  return Boolean(data?.length);
 }
 
 export type ResultadoSync = {
@@ -159,17 +212,32 @@ export async function sincronizarVenda(
     return { ok: true, vendaId, ignorada: "Orçamento não é receita." };
   }
 
-  if (venda.conta_azul_id) {
-    return {
-      ok: true,
-      vendaId,
-      contaAzulId: venda.conta_azul_id,
-      ignorada: "Já sincronizada.",
-    };
+  const config = await lerConfig();
+  const jaNoErp = Boolean(venda.conta_azul_id);
+
+  // 2. Já está no ERP: o único trabalho possível é o título com rateio.
+  if (jaNoErp) {
+    if (!config.usar_api_financeira) {
+      return {
+        ok: true,
+        vendaId,
+        contaAzulId: venda.conta_azul_id as string,
+        ignorada: "Já sincronizada.",
+      };
+    }
+
+    if (await tituloJaCriado(sb, vendaId)) {
+      return {
+        ok: true,
+        vendaId,
+        contaAzulId: venda.conta_azul_id as string,
+        ignorada: "Já sincronizada, com título.",
+      };
+    }
   }
 
-  // 2. Lock: garante que só um processo envia esta venda.
-  if (!(await travarVenda(sb, vendaId))) {
+  // 3. Lock: garante que só um processo mexe nesta venda.
+  if (!(await travarVenda(sb, vendaId, jaNoErp))) {
     return {
       ok: true,
       vendaId,
@@ -179,7 +247,7 @@ export async function sincronizarVenda(
   }
 
   try {
-    // 3. Itens
+    // 4. Itens
     const { data: itens, error: errItens } = await sb
       .from("itens_venda")
       .select("produto_id, quantidade, preco_unitario, subtotal")
@@ -188,7 +256,7 @@ export async function sincronizarVenda(
     if (errItens) throw new Error(`Falha ao ler itens: ${errItens.message}`);
     if (!itens?.length) throw new Error("Venda sem itens.");
 
-    // 4. Produtos: vínculo com o catálogo E categoria/centro do rateio
+    // 5. Produtos: vínculo com o catálogo E categoria/centro do rateio
     const ids = [...new Set(itens.map((i) => i.produto_id))];
 
     const { data: produtosDb, error: errProd } = await sb
@@ -201,6 +269,7 @@ export async function sincronizarVenda(
     if (errProd) throw new Error(`Falha ao ler produtos: ${errProd.message}`);
 
     const semMapa = (produtosDb ?? []).filter((p) => !p.conta_azul_id);
+
     if (semMapa.length > 0) {
       throw new Error(
         `Produtos sem vínculo com o Conta Azul: ${semMapa
@@ -214,22 +283,24 @@ export async function sincronizarVenda(
       produtos[p.id] = { conta_azul_id: p.conta_azul_id, nome: String(p.nome) };
     }
 
-    // 5. Configuração
-    const config = await lerConfig();
+    // 6. Configuração obrigatória
     if (!config.id_conta_financeira) {
       throw new Error(
         "Defina a conta financeira padrão em conta_azul_config antes de enviar.",
       );
     }
 
-    // 6. Rateio por item (só existe quando o título é criado pela API)
-    const centroPadrao = config.id_centro_custo_padrao ?? config.id_centro_custo;
+    // 7. Rateio por item (só existe quando o título é criado pela API)
+    const centroPadrao =
+      config.id_centro_custo_padrao ?? config.id_centro_custo;
 
     let rateio: LinhaRateio[] = [];
 
     if (config.usar_api_financeira) {
+      const porId = new Map((produtosDb ?? []).map((p) => [p.id, p]));
+
       const base = itens.map((i) => {
-        const p = (produtosDb ?? []).find((x) => x.id === i.produto_id);
+        const p = porId.get(i.produto_id);
         return {
           nome: String(p?.nome ?? i.produto_id),
           subtotal: Number(i.subtotal) || 0,
@@ -253,53 +324,79 @@ export async function sincronizarVenda(
       rateio = resultado.linhas;
     }
 
-    // 7. Cliente e número
     const idCliente = await garantirClienteId(token, String(venda.cliente));
-    const numero = await proximoNumero(token, sb);
 
-    // 8. Payload
-    const payload = montarPayloadVenda({
-      venda,
-      itens,
-      produtos,
-      idClienteContaAzul: idCliente,
-      numero,
-      config: {
-        id_categoria: config.id_categoria,
-        id_conta_financeira: config.id_conta_financeira,
-        id_centro_custo: centroPadrao,
-      },
-    });
+    let idVendaCa = (venda.conta_azul_id as string | null) ?? null;
+    let numero = Number(venda.conta_azul_numero ?? 0) || 0;
 
-    // 9. Envio
-    const r = await caFetch<VendaCA>(token, "/v1/venda", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    // 8. Cria a venda no ERP, se ainda não existir.
+    if (!jaNoErp) {
+      numero = await proximoNumero(token, sb);
 
-    await sb.from("conta_azul_envios").insert({
-      venda_id: vendaId,
-      operacao: "VENDA",
-      status: r.ok ? "OK" : "ERRO",
-      http_status: r.status,
-      request: payload,
-      response: r.dados,
-      erro: r.ok ? null : r.erro,
-    });
+      const payload = montarPayloadVenda({
+        venda,
+        itens,
+        produtos,
+        idClienteContaAzul: idCliente,
+        numero,
+        config: {
+          id_categoria: config.id_categoria,
+          id_conta_financeira: config.id_conta_financeira,
+          id_centro_custo: centroPadrao,
+        },
+      });
 
-    if (!r.ok) {
-      throw new Error(`Conta Azul recusou (${r.status}): ${r.erro}`);
+      const r = await caFetch<VendaCA>(token, "/v1/venda", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      await sb.from("conta_azul_envios").insert({
+        venda_id: vendaId,
+        operacao: "VENDA",
+        status: r.ok ? "OK" : "ERRO",
+        http_status: r.status,
+        request: payload,
+        response: r.dados,
+        erro: r.ok ? null : r.erro,
+      });
+
+      if (!r.ok) {
+        throw new Error(`Conta Azul recusou (${r.status}): ${r.erro}`);
+      }
+
+      idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
+
+      if (!idVendaCa) {
+        // Sem id não há como rastrear. Marcar como sincronizada esconderia a
+        // venda de todas as contagens; reenviar duplicaria no ERP. Aborta.
+        throw new Error(
+          "Conta Azul aceitou a venda mas não devolveu o id. " +
+            "Confira no ERP antes de reenviar — um novo POST pode duplicar.",
+        );
+      }
+
+      // Grava o vínculo AGORA. Se o título falhar depois, o próximo envio
+      // reconhece que a venda já existe e não cria outra.
+      await sb
+        .from("vendas")
+        .update({
+          conta_azul_id: idVendaCa,
+          conta_azul_numero: numero,
+          sync_status: "ENVIANDO",
+          sync_lock_em: new Date().toISOString(),
+        })
+        .eq("id", vendaId);
     }
 
-    const idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
+    // 9. Título financeiro com rateio
     let aviso: string | undefined;
 
-    // 10. Título financeiro com rateio
     if (config.usar_api_financeira && rateio.length > 0) {
       const fin = await criarContaAReceber({
         token,
         vendaId,
-        descricao: `Venda ${numero} — ${venda.cliente}`,
+        descricao: `Venda ${numero || "s/n"} — ${venda.cliente}`,
         data: dataISO(venda.created_at ?? new Date()),
         valor: arred(Number(venda.valor_total)),
         observacao: venda.observacao,
@@ -321,16 +418,26 @@ export async function sincronizarVenda(
       });
 
       if (!fin.ok) {
-        aviso = `Venda criada, mas o título com rateio falhou (${fin.status}): ${fin.erro}`;
+        // A venda já está no ERP e o vínculo já foi gravado. Lança para que o
+        // estado fique ERRO — o próximo clique recria só o título.
+        throw new Error(
+          `Venda nº ${numero} criada no Conta Azul, mas o título com rateio ` +
+            `falhou (${fin.status}): ${fin.erro}. ` +
+            `A venda não foi marcada como sincronizada: corrija categoria/centro ` +
+            `e clique em Enviar de novo — o título é recriado sem duplicar a venda.`,
+        );
       }
+    } else if (config.usar_api_financeira) {
+      aviso =
+        "Nenhuma linha de rateio foi gerada; o título não foi criado pela API.";
     }
 
-    // 11. Estado final
+    // 10. Estado final
     await sb
       .from("vendas")
       .update({
         conta_azul_id: idVendaCa,
-        conta_azul_numero: numero,
+        conta_azul_numero: numero || null,
         sync_status: "SINCRONIZADO",
         sync_erro: null,
         sync_lock_em: null,

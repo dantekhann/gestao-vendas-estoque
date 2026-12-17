@@ -8,8 +8,6 @@ import { lerConfig } from "@/lib/conta-azul/config";
 import { mensagemDeErro } from "@/lib/conta-azul/http";
 import { lockExpiradoEm } from "@/lib/conta-azul/vendas";
 
-// Teto da lista exibida. O contador "Pendentes" é contagem exata, não o
-// tamanho desta lista: antes ele era fila.length e travava em 50.
 const LIMITE_FILA = 50;
 
 export async function GET() {
@@ -35,9 +33,9 @@ export async function GET() {
         receita().not("conta_azul_id", "is", null),
         receita().eq("sync_status", "ERRO"),
         receita().eq("sync_status", "ENVIANDO"),
-        // Enviável agora: nunca enviada ou com erro anterior.
-        receita().is("conta_azul_id", null).or("sync_status.is.null,sync_status.eq.ERRO"),
-        // Enviando com lock vencido: o processo morreu no meio.
+        receita()
+          .is("conta_azul_id", null)
+          .or("sync_status.is.null,sync_status.eq.ERRO"),
         receita()
           .is("conta_azul_id", null)
           .eq("sync_status", "ENVIANDO")
@@ -48,7 +46,8 @@ export async function GET() {
       if (r.error) throw new Error(`Falha ao contar vendas: ${r.error.message}`);
     }
 
-    const { data: fila, error: erroFila } = await sb
+    // Fila 1: vendas que ainda não existem no ERP.
+    const { data: novas, error: erroNovas } = await sb
       .from("vendas")
       .select("id, cliente, valor_total, created_at, sync_status, sync_erro")
       .is("conta_azul_id", null)
@@ -60,8 +59,24 @@ export async function GET() {
       .order("created_at", { ascending: true })
       .limit(LIMITE_FILA);
 
-    if (erroFila) throw new Error(`Falha ao ler a fila: ${erroFila.message}`);
+    if (erroNovas) throw new Error(`Falha ao ler a fila: ${erroNovas.message}`);
 
+    // Fila 2: venda já criada no ERP, mas o título com rateio falhou.
+    // Sem isso a linha aparece em "Com erro" e não na lista — sem botão Enviar.
+    const { data: titulos, error: erroTitulos } = await sb
+      .from("vendas")
+      .select("id, cliente, valor_total, created_at, sync_status, sync_erro")
+      .not("conta_azul_id", "is", null)
+      .neq("forma_pagamento", "ORCAMENTO")
+      .eq("sync_status", "ERRO")
+      .order("created_at", { ascending: true })
+      .limit(LIMITE_FILA);
+
+    if (erroTitulos) {
+      throw new Error(`Falha ao ler títulos pendentes: ${erroTitulos.message}`);
+    }
+
+    const fila = [...(novas ?? []), ...(titulos ?? [])].slice(0, LIMITE_FILA);
     const pendentes = (livres.count ?? 0) + (travadas.count ?? 0);
 
     return NextResponse.json({
@@ -71,8 +86,8 @@ export async function GET() {
       pendentes,
       falhas: falhas.count ?? 0,
       emEnvio: emEnvio.count ?? 0,
-      fila: fila ?? [],
-      filaTruncada: pendentes > (fila?.length ?? 0),
+      fila,
+      filaTruncada: pendentes + (titulos?.length ?? 0) > fila.length,
     });
   } catch (e: unknown) {
     return NextResponse.json(
