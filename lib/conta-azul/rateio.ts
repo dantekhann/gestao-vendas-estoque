@@ -35,12 +35,17 @@ export function montarRateio(
     return {
       categoria: categoria ?? "",
       centro: i.id_centro_custo ?? padrao.id_centro_custo ?? undefined,
-      base: Number(i.subtotal) || 0,
+      // Subtotal negativo (devolução, linha de desconto) não pode servir de
+      // base: ele inverteria a proporção e o total deixaria de fechar.
+      base: Math.max(0, Number(i.subtotal) || 0),
     };
   });
 
   if (semCategoria.length > 0) return { linhas: [], semCategoria };
   if (resolvidos.length === 0) return { linhas: [], semCategoria };
+
+  // Nada a ratear: título zerado ou negativo.
+  if (Number(valorTotal) <= 0) return { linhas: [], semCategoria };
 
   const grupos = new Map<
     string,
@@ -51,9 +56,16 @@ export function montarRateio(
     const chave = `${r.categoria}|${r.centro ?? ""}`;
     const atual = grupos.get(chave);
     if (atual) atual.base += r.base;
-    else grupos.set(chave, { categoria: r.categoria, centro: r.centro, base: r.base });
+    else
+      grupos.set(chave, {
+        categoria: r.categoria,
+        centro: r.centro,
+        base: r.base,
+      });
   }
 
+  // Grupo cuja base ficou zero não recebe nada, mas continua no mapa para
+  // preservar a categoria caso seja o único.
   const lista = [...grupos.values()];
   const baseTotal = lista.reduce((s, g) => s + g.base, 0);
   const centavosTotal = Math.round(Number(valorTotal) * 100);
@@ -73,14 +85,16 @@ export function montarRateio(
     };
   }
 
+  const comBase = lista.filter((g) => g.base > 0);
+  const centavosTotalComBase = centavosTotal;
   let acumulado = 0;
 
-  const linhas = lista
+  const linhas = comBase
     .map((g, idx) => {
       const centavos =
-        idx === lista.length - 1
-          ? centavosTotal - acumulado
-          : Math.round((centavosTotal * g.base) / baseTotal);
+        idx === comBase.length - 1
+          ? centavosTotalComBase - acumulado
+          : Math.round((centavosTotalComBase * g.base) / baseTotal);
 
       acumulado += centavos;
 
@@ -90,12 +104,16 @@ export function montarRateio(
         valor: centavos / 100,
       };
     })
-    .filter((l) => l.valor > 0);
+    // Só remove zeros de linhas que não são a última: a última carrega o
+    // resíduo e precisa sobreviver para o total fechar.
+    .filter((l, idx, arr) => l.valor !== 0 || idx === arr.length - 1);
 
   return { linhas, semCategoria };
 }
 
-// Reescala linhas já existentes para um valor alvo (usado por parcela).
+// Reescala linhas já existentes para um valor alvo.
+// Não é usado no fluxo atual: o rateio do Conta Azul é por lançamento
+// financeiro, não por parcela ("O rateio é por lançamento financeiro").
 export function ratearParaValor(
   linhas: LinhaRateio[],
   valor: number,
@@ -103,7 +121,7 @@ export function ratearParaValor(
   if (linhas.length === 0) return [];
 
   const centavosTotal = Math.round(Number(valor) * 100);
-  const bases = linhas.map((l) => Math.round(l.valor * 100));
+  const bases = linhas.map((l) => Math.max(0, Math.round(l.valor * 100)));
   const baseTotal = bases.reduce((s, b) => s + b, 0);
 
   if (baseTotal <= 0) return [];
@@ -121,5 +139,5 @@ export function ratearParaValor(
 
       return { ...l, valor: centavos / 100 };
     })
-    .filter((l) => l.valor > 0);
+    .filter((l, idx, arr) => l.valor !== 0 || idx === arr.length - 1);
 }

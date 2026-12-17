@@ -10,9 +10,17 @@ export const TIPO_PAGAMENTO: Record<string, string | undefined> = {
 
 export const arred = (n: number) => Number(Number(n).toFixed(2));
 
+// Data sem hora, como o Postgres devolve uma coluna do tipo `date`.
+const SO_DATA = /^\d{4}-\d{2}-\d{2}$/;
+
 export function dataISO(valor: string | Date): string {
+  // "2026-11-03" já é a data que interessa. Passar por Date joga para
+  // 00:00 UTC e, ao formatar em São Paulo, volta um dia.
+  if (typeof valor === "string" && SO_DATA.test(valor)) return valor;
+
   const d = valor instanceof Date ? valor : new Date(valor);
   if (Number.isNaN(d.getTime())) throw new Error(`Data inválida: ${valor}`);
+
   // en-CA devolve YYYY-MM-DD direto
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",
