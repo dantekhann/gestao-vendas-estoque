@@ -8,6 +8,8 @@ import { obterAccessToken } from "@/lib/conta-azul/token";
 import { caListar, mensagemDeErro } from "@/lib/conta-azul/http";
 import { opcoesDe, type OpcaoCA } from "@/lib/conta-azul/tipos";
 
+const MAX_ATUALIZACOES = 200;
+
 const normalizar = (s: string) =>
   s
     .normalize("NFD")
@@ -31,6 +33,38 @@ function nomeDaCategoria(nome: string): string {
   return util.join(" - ").trim();
 }
 
+// Compara sem depender de parênteses, hífens ou ordem de palavras.
+// "Yerba Bolado (Display)" casa com "Display Yerba Bolado".
+function chaveDeBusca(nome: string): string {
+  return nomeDaCategoria(nome)
+    .replace(/[()]/g, " ")
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+type ProdutoRateio = {
+  id: string;
+  nome: string;
+  sku: string | null;
+  conta_azul_id: string | null;
+  conta_azul_categoria_id: string | null;
+  conta_azul_centro_custo_id: string | null;
+};
+
+async function carregarOpcoesCa(token: string) {
+  const [categorias, centros] = await Promise.all([
+    caListar<OpcaoCA>(token, "/v1/financeiro/categorias", {
+      params: { tipo: "RECEITA" },
+    }),
+    caListar<OpcaoCA>(token, "/v1/financeiro/centros-de-custo", {
+      params: { status: "ATIVO" },
+    }),
+  ]);
+
+  return { categorias, centros };
+}
+
 export async function GET() {
   if (!(await usuarioAtual())) {
     return NextResponse.json(NAO_AUTENTICADO, { status: 401 });
@@ -40,24 +74,20 @@ export async function GET() {
     const token = await obterAccessToken();
     const sb = supabaseAdmin();
 
-    const [categorias, centros, produtos] = await Promise.all([
-      caListar<OpcaoCA>(token, "/v1/financeiro/categorias", {
-        params: { tipo: "RECEITA" },
-      }),
-      caListar<OpcaoCA>(token, "/v1/financeiro/centros-de-custo", {
-        params: { status: "ATIVO" },
-      }),
+    const [{ categorias, centros }, produtos] = await Promise.all([
+      carregarOpcoesCa(token),
       sb
         .from("produtos")
         .select(
-          "id, nome, sku, conta_azul_id, conta_azul_categoria_id, conta_azul_centro_custo_id",
+          "id, nome, sku, conta_azul_id, conta_azul_categoria_id, " +
+            "conta_azul_centro_custo_id",
         )
         .order("nome", { ascending: true }),
     ]);
 
     if (produtos.error) throw new Error(produtos.error.message);
 
-    const lista = produtos.data ?? [];
+    const lista = (produtos.data ?? []) as ProdutoRateio[];
 
     return NextResponse.json({
       categorias: opcoesDe(categorias.itens),
@@ -95,12 +125,9 @@ export async function POST(request: Request) {
     if (corpo.acao === "auto") {
       const aplicar = Boolean(corpo.aplicar);
 
-      const [categorias, produtos] = await Promise.all([
-        obterAccessToken().then((token) =>
-          caListar<OpcaoCA>(token, "/v1/financeiro/categorias", {
-            params: { tipo: "RECEITA" },
-          }),
-        ),
+      const token = await obterAccessToken();
+      const [{ categorias }, produtos] = await Promise.all([
+        carregarOpcoesCa(token),
         sb
           .from("produtos")
           .select("id, nome, sku, conta_azul_categoria_id")
@@ -110,10 +137,15 @@ export async function POST(request: Request) {
       if (!categorias.ok) throw new Error(`Categorias: ${categorias.erro}`);
       if (produtos.error) throw new Error(produtos.error.message);
 
-      const porNome = new Map<string, OpcaoCA>();
+      // Índice por chave de busca: nome completo, sem o código do plano de
+      // contas, sem parênteses e sem pontuação.
+      const porChave = new Map<string, OpcaoCA>();
       for (const c of categorias.itens) {
         const nome = String(c.nome ?? "");
-        if (c.id && nome) porNome.set(normalizar(nome), c);
+        if (!c.id || !nome) continue;
+
+        const chave = chaveDeBusca(nome);
+        if (chave) porChave.set(chave, c);
       }
 
       const casados: {
@@ -122,23 +154,42 @@ export async function POST(request: Request) {
         categoria_id: string;
         categoria: string;
       }[] = [];
-      const semMatch: { produto_id: string; nome: string; sku: string | null }[] =
-        [];
+
+      const semMatch: {
+        produto_id: string;
+        nome: string;
+        sku: string | null;
+      }[] = [];
 
       for (const p of produtos.data ?? []) {
         if (p.conta_azul_categoria_id) continue;
 
-        const nomeProduto = String(p.nome);
-        const produtoNormalizado = normalizar(nomeProduto);
+        const nomeProduto = String(p.nome ?? "");
+        const produtoChave = chaveDeBusca(nomeProduto);
 
-        // 1) nome idêntico; 2) nome da categoria contido no nome do produto.
-        // O piso de 4 caracteres evita que uma sigla case com meio catálogo.
-        const alvo =
-          porNome.get(produtoNormalizado) ??
-          [...porNome.entries()].find(([chave]) => {
-            const trecho = nomeDaCategoria(chave);
-            return trecho.length >= 4 && produtoNormalizado.includes(trecho);
-          })?.[1];
+        // 1) chave idêntica
+        let alvo = porChave.get(produtoChave);
+
+        // 2) chave da categoria contida no nome do produto.
+        //    O piso de 5 caracteres evita que uma sigla case com meio catálogo.
+        if (!alvo && produtoChave) {
+          for (const [chave, opcao] of porChave) {
+            if (chave.length >= 5 && produtoChave.includes(chave)) {
+              alvo = opcao;
+              break;
+            }
+          }
+        }
+
+        // 3) nome do produto contido na chave da categoria.
+        if (!alvo && produtoChave.length >= 5) {
+          for (const [chave, opcao] of porChave) {
+            if (chave.includes(produtoChave)) {
+              alvo = opcao;
+              break;
+            }
+          }
+        }
 
         if (alvo?.id) {
           casados.push({
@@ -156,12 +207,16 @@ export async function POST(request: Request) {
         }
       }
 
+      const falhas: { produto_id: string; erro: string }[] = [];
+
       if (aplicar && casados.length > 0) {
         for (const c of casados) {
-          await sb
+          const { error } = await sb
             .from("produtos")
             .update({ conta_azul_categoria_id: c.categoria_id })
             .eq("id", c.produto_id);
+
+          if (error) falhas.push({ produto_id: c.produto_id, erro: error.message });
         }
       }
 
@@ -171,13 +226,13 @@ export async function POST(request: Request) {
         semMatch,
         totalCasados: casados.length,
         totalSemMatch: semMatch.length,
+        falhas,
       });
     }
 
     // Gravação manual em lote
-    const atualizacoes = Array.isArray(corpo.atualizacoes)
-      ? corpo.atualizacoes.slice(0, 200)
-      : [];
+    const bruto = Array.isArray(corpo.atualizacoes) ? corpo.atualizacoes : [];
+    const atualizacoes = bruto.slice(0, MAX_ATUALIZACOES);
 
     const aplicados: string[] = [];
     const falhas: { produto_id: string; erro: string }[] = [];
@@ -188,6 +243,8 @@ export async function POST(request: Request) {
       const { error } = await sb
         .from("produtos")
         .update({
+          // "" do select significa "sem categoria/centro", não string vazia
+          // numa coluna uuid.
           conta_azul_categoria_id: a.categoria_id || null,
           conta_azul_centro_custo_id: a.centro_id || null,
         })
@@ -197,7 +254,11 @@ export async function POST(request: Request) {
       else aplicados.push(a.produto_id);
     }
 
-    return NextResponse.json({ aplicados, falhas });
+    return NextResponse.json({
+      aplicados,
+      falhas,
+      ignorados: Math.max(0, bruto.length - atualizacoes.length),
+    });
   } catch (e: unknown) {
     return NextResponse.json(
       { erro: mensagemDeErro(e, "Falha ao salvar o rateio de produtos.") },

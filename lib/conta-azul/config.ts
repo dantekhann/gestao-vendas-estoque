@@ -10,11 +10,23 @@ export type ConfigCA = {
   conectado: boolean;
 };
 
+// Colunas de id são uuid no Postgres. Gravar "" derruba o update inteiro com
+// "invalid input syntax for type uuid" — e o painel manda "" quando o select
+// fica em "—".
+function idOuNulo(valor: string | null | undefined): string | null {
+  if (valor === undefined) return null;
+  if (valor === null) return null;
+  const limpo = valor.trim();
+  return limpo === "" ? null : limpo;
+}
+
 export async function lerConfig(): Promise<ConfigCA> {
   const { data, error } = await supabaseAdmin()
     .from("conta_azul_config")
     .select(
-      "id_categoria, id_conta_financeira, id_centro_custo, id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, refresh_token",
+      "id_categoria, id_conta_financeira, id_centro_custo, " +
+        "id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, " +
+        "refresh_token",
     )
     .eq("id", 1)
     .maybeSingle();
@@ -38,17 +50,17 @@ export async function salvarConfig(patch: Partial<ConfigCA>) {
   const campos: Record<string, string | boolean | null> = {};
 
   if (patch.id_categoria !== undefined)
-    campos.id_categoria = patch.id_categoria;
+    campos.id_categoria = idOuNulo(patch.id_categoria);
   if (patch.id_conta_financeira !== undefined)
-    campos.id_conta_financeira = patch.id_conta_financeira;
+    campos.id_conta_financeira = idOuNulo(patch.id_conta_financeira);
   if (patch.id_centro_custo !== undefined)
-    campos.id_centro_custo = patch.id_centro_custo;
+    campos.id_centro_custo = idOuNulo(patch.id_centro_custo);
   if (patch.id_centro_custo_padrao !== undefined)
-    campos.id_centro_custo_padrao = patch.id_centro_custo_padrao;
+    campos.id_centro_custo_padrao = idOuNulo(patch.id_centro_custo_padrao);
   if (patch.id_cliente_padrao !== undefined)
-    campos.id_cliente_padrao = patch.id_cliente_padrao;
+    campos.id_cliente_padrao = idOuNulo(patch.id_cliente_padrao);
   if (patch.usar_api_financeira !== undefined)
-    campos.usar_api_financeira = patch.usar_api_financeira;
+    campos.usar_api_financeira = Boolean(patch.usar_api_financeira);
 
   if (Object.keys(campos).length === 0) return;
 
