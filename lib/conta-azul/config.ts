@@ -14,19 +14,19 @@ export type ConfigCA = {
 // "invalid input syntax for type uuid" — e o painel manda "" quando o select
 // fica em "—".
 function idOuNulo(valor: string | null | undefined): string | null {
-  if (valor === undefined) return null;
-  if (valor === null) return null;
+  if (valor === undefined || valor === null) return null;
   const limpo = valor.trim();
   return limpo === "" ? null : limpo;
 }
 
 export async function lerConfig(): Promise<ConfigCA> {
+  // Esta lista PRECISA ser uma única string literal, numa linha só.
+  // Concatenar ("a" + "b") faz o TypeScript perder o tipo literal e o
+  // supabase-js devolver GenericStringError, sem nenhuma das colunas.
   const { data, error } = await supabaseAdmin()
     .from("conta_azul_config")
     .select(
-      "id_categoria, id_conta_financeira, id_centro_custo, " +
-        "id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, " +
-        "refresh_token",
+      "id_categoria, id_conta_financeira, id_centro_custo, id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, refresh_token",
     )
     .eq("id", 1)
     .maybeSingle();

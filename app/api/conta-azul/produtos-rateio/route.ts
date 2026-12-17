@@ -76,18 +76,19 @@ export async function GET() {
 
     const [{ categorias, centros }, produtos] = await Promise.all([
       carregarOpcoesCa(token),
+      // Lista de colunas numa única string literal: concatenar faz o
+      // supabase-js devolver GenericStringError em vez das linhas.
       sb
         .from("produtos")
         .select(
-          "id, nome, sku, conta_azul_id, conta_azul_categoria_id, " +
-            "conta_azul_centro_custo_id",
+          "id, nome, sku, conta_azul_id, conta_azul_categoria_id, conta_azul_centro_custo_id",
         )
         .order("nome", { ascending: true }),
     ]);
 
     if (produtos.error) throw new Error(produtos.error.message);
 
-    const lista = (produtos.data ?? []) as ProdutoRateio[];
+    const lista = (produtos.data ?? []) as unknown as ProdutoRateio[];
 
     return NextResponse.json({
       categorias: opcoesDe(categorias.itens),
@@ -137,8 +138,8 @@ export async function POST(request: Request) {
       if (!categorias.ok) throw new Error(`Categorias: ${categorias.erro}`);
       if (produtos.error) throw new Error(produtos.error.message);
 
-      // Índice por chave de busca: nome completo, sem o código do plano de
-      // contas, sem parênteses e sem pontuação.
+      // Índice por chave de busca: sem o código do plano de contas, sem
+      // parênteses e sem pontuação.
       const porChave = new Map<string, OpcaoCA>();
       for (const c of categorias.itens) {
         const nome = String(c.nome ?? "");
@@ -216,7 +217,8 @@ export async function POST(request: Request) {
             .update({ conta_azul_categoria_id: c.categoria_id })
             .eq("id", c.produto_id);
 
-          if (error) falhas.push({ produto_id: c.produto_id, erro: error.message });
+          if (error)
+            falhas.push({ produto_id: c.produto_id, erro: error.message });
         }
       }
 
