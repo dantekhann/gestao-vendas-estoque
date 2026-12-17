@@ -1,5 +1,13 @@
 const BASE = "https://api-v2.contaazul.com";
 
+// Tempo máximo por chamada. Sem isso, uma conexão pendurada trava a rota
+// até o limite da Vercel, matando o lote no meio.
+const TIMEOUT_MS = 20_000;
+
+// Repetir um POST pode criar registro em dobro no ERP.
+// Só métodos idempotentes são reenviados.
+const IDEMPOTENTES = new Set(["GET", "HEAD", "OPTIONS"]);
+
 export type Json = Record<string, unknown>;
 
 export type RespostaCA<T = unknown> = {
@@ -39,20 +47,35 @@ function mensagemDaResposta(dados: unknown, status: number): string {
     if (typeof valor === "string" && valor.trim()) return valor;
   }
 
+  // Erros de validação vêm em lista; a primeira mensagem costuma bastar.
+  for (const chave of ["detalhes", "details", "erros", "errors"]) {
+    const lista = obj[chave];
+    if (Array.isArray(lista) && lista.length > 0) {
+      const primeira = lista[0];
+      if (typeof primeira === "string") return primeira;
+      const msg = comoObjeto(primeira).mensagem ?? comoObjeto(primeira).message;
+      if (typeof msg === "string" && msg.trim()) return msg;
+    }
+  }
+
   return `HTTP ${status}`;
 }
 
-// Chamada única, com retry para 429 e 5xx. Não repete 4xx de negócio.
+// Chamada única com retry seguro: repete apenas métodos idempotentes.
 export async function caFetch<T = unknown>(
   token: string,
   caminho: string,
   init: RequestInit = {},
   tentativas = 3,
 ): Promise<RespostaCA<T>> {
+  const metodo = String(init.method ?? "GET").toUpperCase();
+  const podeRepetir = IDEMPOTENTES.has(metodo);
+  const total = podeRepetir ? Math.max(1, tentativas) : 1;
+
   let ultimoStatus = 0;
   let ultimoErro = "Falha de rede.";
 
-  for (let i = 0; i < tentativas; i++) {
+  for (let i = 0; i < total; i++) {
     let res: Response;
 
     try {
@@ -64,9 +87,24 @@ export async function caFetch<T = unknown>(
           ...(init.headers ?? {}),
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (e: unknown) {
-      ultimoErro = `Falha de rede: ${mensagemDeErro(e)}`;
+      ultimoStatus = 0;
+      ultimoErro = `Falha de rede ou tempo esgotado: ${mensagemDeErro(e)}`;
+
+      // Sem retry, avisa que a operação pode ter sido gravada do outro lado.
+      if (!podeRepetir) {
+        return {
+          ok: false,
+          status: 0,
+          dados: null,
+          erro:
+            `${ultimoErro}. A requisição ${metodo} não foi repetida para evitar ` +
+            `duplicidade — confira no Conta Azul antes de reenviar.`,
+        };
+      }
+
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
       continue;
     }
@@ -89,7 +127,10 @@ export async function caFetch<T = unknown>(
     ultimoStatus = res.status;
     ultimoErro = mensagemDaResposta(dados, res.status);
 
-    if (res.status === 429 || res.status >= 500) {
+    // 429 e 5xx são transitórios; 4xx de negócio não se resolve repetindo.
+    const transitorio = res.status === 429 || res.status >= 500;
+
+    if (transitorio && podeRepetir) {
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
       continue;
     }

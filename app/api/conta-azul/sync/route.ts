@@ -5,7 +5,60 @@ import {
   NAO_AUTENTICADO,
 } from "@/lib/conta-azul/infra";
 import { mensagemDeErro } from "@/lib/conta-azul/http";
-import { sincronizarVenda, type ResultadoSync } from "@/lib/conta-azul/vendas";
+import {
+  sincronizarVenda,
+  lockExpiradoEm,
+  type ResultadoSync,
+} from "@/lib/conta-azul/vendas";
+
+type LinhaFila = { id: string; created_at: string | null };
+
+// O motivo de não usar um único .or() com a data: o valor de timestamp carrega
+// ":", "." e "+", que são separadores na sintaxe de filtro do PostgREST.
+// Três consultas simples fazem o mesmo sem montar string.
+async function filaDePendentes(limite: number): Promise<string[]> {
+  const sb = supabaseAdmin();
+  const expirado = lockExpiradoEm();
+
+  const base = () =>
+    sb
+      .from("vendas")
+      .select("id, created_at")
+      .is("conta_azul_id", null)
+      .neq("forma_pagamento", "ORCAMENTO");
+
+  const [livres, travadas, semData] = await Promise.all([
+    // Nunca enviadas ou com erro anterior.
+    base().or("sync_status.is.null,sync_status.eq.ERRO"),
+    // Enviando, mas com o lock vencido: o processo morreu no meio.
+    base().eq("sync_status", "ENVIANDO").lt("sync_lock_em", expirado),
+    // Enviando sem data de lock: estado herdado de versão anterior do código.
+    base().eq("sync_status", "ENVIANDO").is("sync_lock_em", null),
+  ]);
+
+  for (const r of [livres, travadas, semData]) {
+    if (r.error) throw new Error(`Falha ao ler a fila: ${r.error.message}`);
+  }
+
+  const vistos = new Set<string>();
+  const todas: LinhaFila[] = [];
+
+  for (const r of [livres, travadas, semData]) {
+    for (const v of (r.data ?? []) as LinhaFila[]) {
+      if (vistos.has(v.id)) continue;
+      vistos.add(v.id);
+      todas.push(v);
+    }
+  }
+
+  todas.sort((a, b) => {
+    const ta = a.created_at ? Date.parse(a.created_at) : 0;
+    const tb = b.created_at ? Date.parse(b.created_at) : 0;
+    return ta - tb;
+  });
+
+  return todas.slice(0, limite).map((v) => v.id);
+}
 
 export async function POST(request: Request) {
   if (!(await usuarioAtual())) {
@@ -13,33 +66,22 @@ export async function POST(request: Request) {
   }
 
   const corpo = await request.json().catch(() => ({}));
-  const sb = supabaseAdmin();
 
   try {
     // Lote de pendentes
     if (corpo.pendentes) {
       const limite = Math.min(Math.max(Number(corpo.pendentes) || 10, 1), 50);
 
-      const { data: fila, error } = await sb
-        .from("vendas")
-        .select("id")
-        .is("conta_azul_id", null)
-        .neq("forma_pagamento", "ORCAMENTO")
-        .or("sync_status.is.null,sync_status.eq.ERRO")
-        .order("created_at", { ascending: true })
-        .limit(limite);
-
-      if (error) throw new Error(error.message);
-
+      const ids = await filaDePendentes(limite);
       const resultado: ResultadoSync[] = [];
 
-      for (const v of fila ?? []) {
+      for (const id of ids) {
         try {
-          resultado.push(await sincronizarVenda(v.id));
+          resultado.push(await sincronizarVenda(id));
         } catch (e: unknown) {
           resultado.push({
             ok: false,
-            vendaId: v.id,
+            vendaId: id,
             erro: mensagemDeErro(e),
           });
         }
