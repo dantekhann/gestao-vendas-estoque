@@ -39,13 +39,22 @@ export type RelatorioCatalogo = {
     criterio: "sku" | "nome";
   }[];
   semMatch: { id: string; nome: string; sku: string | null }[];
-  ambiguos: { produto: string; porSku: string; porNome: string; motivo: string }[];
+  ambiguos: {
+    produto: string;
+    porSku: string;
+    porNome: string;
+    motivo: string;
+  }[];
   catalogo: { id: string; nome: string; sku: string }[];
   catalogoTruncado: boolean;
   erros: { produto_id: string; nome: string; erro: string }[];
 };
 
-async function emLotes<T>(itens: T[], tamanho: number, fn: (item: T) => Promise<void>) {
+async function emLotes<T>(
+  itens: T[],
+  tamanho: number,
+  fn: (item: T) => Promise<void>,
+) {
   for (let i = 0; i < itens.length; i += tamanho) {
     await Promise.all(itens.slice(i, i + tamanho).map(fn));
   }
@@ -136,7 +145,8 @@ export async function sincronizarCatalogo(
     // Com busca ativa, o catálogo remoto já vem filtrado. Sem filtrar o local
     // também, todo produto fora do termo virava "sem correspondência".
     if (termoNormal) {
-      const alvo = normalizar(nomeLocal) + " " + String(local.sku ?? "").toLowerCase();
+      const alvo =
+        normalizar(nomeLocal) + " " + String(local.sku ?? "").toLowerCase();
       if (!alvo.includes(termoNormal)) continue;
     }
 
@@ -222,6 +232,13 @@ export async function sincronizarCatalogo(
         });
       }
     });
+
+    // Só é vinculado o que realmente foi gravado. Sem isso, a tela soma as
+    // falhas como sucesso e a venda falha depois por produto sem vínculo.
+    const comFalha = new Set(relatorio.erros.map((e) => e.produto_id));
+    relatorio.vinculados = relatorio.vinculados.filter(
+      (v) => !comFalha.has(v.id),
+    );
   }
 
   return relatorio;
@@ -243,23 +260,27 @@ export async function aplicarVinculosManuais(
     unicos.set(v.produto_id, v.conta_azul_id);
   }
 
-  await emLotes([...unicos.entries()], LOTE_ESCRITA, async ([produtoId, idCa]) => {
-    if (!UUID.test(idCa)) {
-      falhas.push({
-        produto_id: produtoId,
-        erro: `id do Conta Azul fora do formato uuid (${idCa}).`,
-      });
-      return;
-    }
+  await emLotes(
+    [...unicos.entries()],
+    LOTE_ESCRITA,
+    async ([produtoId, idCa]) => {
+      if (!UUID.test(idCa)) {
+        falhas.push({
+          produto_id: produtoId,
+          erro: `id do Conta Azul fora do formato uuid (${idCa}).`,
+        });
+        return;
+      }
 
-    const { error } = await sb
-      .from("produtos")
-      .update({ conta_azul_id: idCa })
-      .eq("id", produtoId);
+      const { error } = await sb
+        .from("produtos")
+        .update({ conta_azul_id: idCa })
+        .eq("id", produtoId);
 
-    if (error) falhas.push({ produto_id: produtoId, erro: error.message });
-    else aplicados.push(produtoId);
-  });
+      if (error) falhas.push({ produto_id: produtoId, erro: error.message });
+      else aplicados.push(produtoId);
+    },
+  );
 
   return { aplicados, falhas };
 }
