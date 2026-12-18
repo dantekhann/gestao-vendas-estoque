@@ -7,6 +7,7 @@ import Link from 'next/link'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/client'
 import { formatarData } from '@/lib/formatters'
+import { PROPORCAO_VELCRO_PAR_PACOTE } from "@/lib/estoque";
 
 // Esquema de validação com Zod
 const produtoSchema = z.object({
@@ -61,11 +62,10 @@ const OPCOES_CLASSIFICACAO = [
   'EPI'
 ];
 
-// Velcro vive em pares: cada pacote tem 100 pares
 function formatarEstoque(nome: string, atual: number): string {
   if (!nome.toLowerCase().includes('pares')) return `${atual} un`;
-  const pacotes = Math.floor(atual / 504);
-  const soltos = atual % 504;
+  const pacotes = Math.floor(atual / PROPORCAO_VELCRO_PAR_PACOTE);
+  const soltos = atual % PROPORCAO_VELCRO_PAR_PACOTE;
   const detalhe = pacotes > 0
     ? (soltos > 0 ? `${pacotes} pacote(s) + ${soltos} solto(s)` : `${pacotes} pacote(s)`)
     : `${soltos} solto(s)`;

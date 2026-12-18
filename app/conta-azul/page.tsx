@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import RateioProdutos from "./RateioProdutos";
 
+// Quantas pendências o botão de lote envia. O rótulo usa este mesmo número,
+// então botão e ação nunca discordam.
+const LOTE = 10;
+
 type Opcao = { id: string; nome: string };
 
 type Config = {
@@ -30,7 +34,7 @@ type Status = {
   sincronizadas: number;
   pendentes: number;
   falhas: number;
-  emEnvio: number;
+  emEnvio?: number;
   fila: FilaItem[];
 };
 
@@ -42,18 +46,29 @@ type Catalogo = {
   catalogo: { id: string; nome: string; sku: string }[];
 };
 
+type LinhaRateio = {
+  id_categoria: string;
+  id_centro_custo?: string;
+  valor: number;
+};
+
+// Resposta de /api/conta-azul/sync: lote e venda única no mesmo tipo.
 type ResultadoSync = {
+  ok?: boolean;
+  vendaId?: string;
+  contaAzulId?: string;
+  processadas?: number;
   sucesso?: number;
   falhas?: number;
   ignorada?: string;
   numero?: number;
   aviso?: string;
-  rateio?: { id_categoria: string; valor: number }[];
+  rateio?: LinhaRateio[];
   erro?: string;
+  resultado?: { ok: boolean; vendaId: string; erro?: string }[];
 };
 
 type RespostaStatus = Status | { erro: string };
-
 type Aviso = { texto: string; tipo: "ok" | "erro" } | null;
 
 const brl = (n: number) =>
@@ -92,32 +107,26 @@ export default function ContaAzulPage() {
 
   const carregarStatus = useCallback(async () => {
     const d = await buscarStatus();
-
     if ("erro" in d) {
       setAviso({ texto: d.erro, tipo: "erro" });
       return;
     }
-
     setStatus(d);
     setConfig(d.config);
   }, []);
 
   useEffect(() => {
     let ativo = true;
-
     void (async () => {
       const d = await buscarStatus();
       if (!ativo) return;
-
       if ("erro" in d) {
         setAviso({ texto: d.erro, tipo: "erro" });
         return;
       }
-
       setStatus(d);
       setConfig(d.config);
     })();
-
     return () => {
       ativo = false;
     };
@@ -126,46 +135,49 @@ export default function ContaAzulPage() {
   async function carregarOpcoes() {
     setOcupado("opcoes");
     setAviso(null);
-
-    const r = await fetch("/api/conta-azul/config", { cache: "no-store" });
+    // /opcoes é a rota que consulta categorias, contas e centros no Conta Azul.
+    // /config devolve só a configuração salva — por isso os selects ficavam vazios.
+    const r = await fetch("/api/conta-azul/opcoes", { cache: "no-store" });
     const d = await r.json();
-
     if (!r.ok) {
-      setAviso({ texto: d.erro ?? "Falha ao carregar opções.", tipo: "erro" });
+      setAviso({
+        texto: d.erro ?? "Falha ao carregar opções.",
+        tipo: "erro",
+      });
     } else {
       setOpcoes({
         categorias: d.categorias ?? [],
         contas: d.contas ?? [],
         centros: d.centros ?? [],
       });
-
       if (d.avisos?.length) {
         setAviso({ texto: d.avisos.join(" | "), tipo: "erro" });
+      } else if (!d.categorias?.length && !d.contas?.length) {
+        // Falha silenciosa nunca mais: se voltar vazio, aparece aqui.
+        setAviso({
+          texto: "O Conta Azul não retornou categorias nem contas financeiras.",
+          tipo: "erro",
+        });
       }
     }
-
     setOcupado(null);
   }
 
   async function salvar() {
     if (!config) return;
-
     setOcupado("config");
     setAviso(null);
-
     const r = await fetch("/api/conta-azul/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
     });
     const d = await r.json();
-
     setAviso(
       r.ok
         ? { texto: "Configuração salva.", tipo: "ok" }
         : { texto: d.erro ?? "Falha ao salvar.", tipo: "erro" },
     );
-
     setOcupado(null);
     void carregarStatus();
   }
@@ -173,30 +185,28 @@ export default function ContaAzulPage() {
   async function compararCatalogo() {
     setOcupado("catalogo");
     setAviso(null);
-
     const r = await fetch("/api/conta-azul/catalogo", { cache: "no-store" });
     const d = await r.json();
-
     if (!r.ok) {
-      setAviso({ texto: d.erro ?? "Falha ao comparar catálogos.", tipo: "erro" });
+      setAviso({
+        texto: d.erro ?? "Falha ao comparar catálogos.",
+        tipo: "erro",
+      });
     } else {
       setCatalogo(d);
     }
-
     setOcupado(null);
   }
 
   async function aplicarAuto() {
     setOcupado("auto");
     setAviso(null);
-
     const r = await fetch("/api/conta-azul/catalogo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ aplicar: true }),
     });
     const d = await r.json();
-
     if (r.ok) {
       setCatalogo(d);
       setAviso({
@@ -206,7 +216,6 @@ export default function ContaAzulPage() {
     } else {
       setAviso({ texto: d.erro ?? "Falha ao vincular.", tipo: "erro" });
     }
-
     setOcupado(null);
     void carregarStatus();
   }
@@ -223,29 +232,31 @@ export default function ContaAzulPage() {
 
     setOcupado("manual");
     setAviso(null);
-
     const r = await fetch("/api/conta-azul/catalogo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ vinculos }),
     });
     const d = await r.json();
-
     setAviso(
       r.ok
-        ? { texto: `${d.aplicados?.length ?? 0} vínculo(s) salvo(s).`, tipo: "ok" }
+        ? {
+            texto: `${d.aplicados?.length ?? 0} vínculo(s) salvo(s).`,
+            tipo: "ok",
+          }
         : { texto: d.erro ?? "Falha ao salvar vínculos.", tipo: "erro" },
     );
-
     setManual({});
     setOcupado(null);
     void compararCatalogo();
   }
 
-  async function sincronizar(payload: Record<string, unknown>, rotulo: string) {
+  async function sincronizar(
+    payload: Record<string, unknown>,
+    rotulo: string,
+  ) {
     setOcupado(rotulo);
     setAviso(null);
-
     const r = await fetch("/api/conta-azul/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -255,9 +266,12 @@ export default function ContaAzulPage() {
 
     if (!r.ok || d.erro) {
       setAviso({ texto: d.erro ?? "Falha ao sincronizar.", tipo: "erro" });
-    } else if (d.sucesso !== undefined) {
+    } else if (d.processadas !== undefined) {
+      // Lote: mostra também o primeiro erro, senão "3 com erro" não diz nada.
+      const primeiroErro = d.resultado?.find((x) => !x.ok)?.erro;
+      const base = `${d.sucesso ?? 0} enviada(s), ${d.falhas ?? 0} com erro.`;
       setAviso({
-        texto: `${d.sucesso} enviada(s), ${d.falhas ?? 0} com erro.`,
+        texto: primeiroErro ? `${base} ${primeiroErro}` : base,
         tipo: d.falhas ? "erro" : "ok",
       });
     } else {
@@ -314,14 +328,16 @@ export default function ContaAzulPage() {
             Situação
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
-            {[
-              ["Vendas", status?.total ?? 0],
-              ["Sincronizadas", status?.sincronizadas ?? 0],
-              ["Pendentes", status?.pendentes ?? 0],
-              ["Com erro", status?.falhas ?? 0],
-              ["Em envio", status?.emEnvio ?? 0],
-            ].map(([rotulo, valor]) => (
-              <div key={String(rotulo)} className="bg-slate-950 rounded-xl p-3">
+            {(
+              [
+                ["Vendas", status?.total ?? 0],
+                ["Sincronizadas", status?.sincronizadas ?? 0],
+                ["Pendentes", status?.pendentes ?? 0],
+                ["Com erro", status?.falhas ?? 0],
+                ["Em envio", status?.emEnvio ?? 0],
+              ] as [string, number][]
+            ).map(([rotulo, valor]) => (
+              <div key={rotulo} className="bg-slate-950 rounded-xl p-3">
                 <div className="text-xl font-bold text-white">{valor}</div>
                 <div className="text-[11px] uppercase tracking-wider text-slate-500">
                   {rotulo}
@@ -335,7 +351,6 @@ export default function ContaAzulPage() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-3">
             Configuração
           </h2>
-
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
               <span className={label}>Categoria padrão (receita)</span>
@@ -434,7 +449,6 @@ export default function ContaAzulPage() {
             Necessário para enviar categoria e centro de custo por produto. Se a
             venda aprovada já gera o título sozinha, o valor entra duplicado.
           </p>
-
           {semCategoriaRateio && (
             <p className="text-[11px] text-amber-400 mt-2">
               O rateio exige uma categoria. Defina a categoria padrão acima ou a
@@ -464,7 +478,6 @@ export default function ContaAzulPage() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-3">
             Catálogo de produtos
           </h2>
-
           <div className="flex flex-wrap gap-2 mb-3">
             <button
               className={botao}
@@ -503,7 +516,6 @@ export default function ContaAzulPage() {
                   <p className="text-xs uppercase tracking-wider text-slate-500">
                     Vínculo manual
                   </p>
-
                   {catalogo.semMatch.map((p) => (
                     <div
                       key={p.id}
@@ -528,7 +540,6 @@ export default function ContaAzulPage() {
                       </select>
                     </div>
                   ))}
-
                   <button
                     className={botao}
                     onClick={aplicarManual}
@@ -552,15 +563,13 @@ export default function ContaAzulPage() {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 mb-3">
             Pendências
           </h2>
-
           <button
             className={`${botao} mb-3`}
-            onClick={() => sincronizar({ pendentes: 5 }, "lote")}
+            onClick={() => sincronizar({ pendentes: LOTE }, "lote")}
             disabled={ocupado !== null}
           >
-            {ocupado === "lote" ? "Enviando…" : "Reprocessar 5 pendentes"}
+            {ocupado === "lote" ? "Enviando…" : `Reprocessar ${LOTE} pendentes`}
           </button>
-
           <div className="space-y-2">
             {(status?.fila ?? []).map((v) => (
               <div
@@ -582,7 +591,6 @@ export default function ContaAzulPage() {
                     </div>
                   )}
                 </div>
-
                 <button
                   className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50"
                   onClick={() => sincronizar({ vendaId: v.id }, v.id)}
@@ -592,7 +600,6 @@ export default function ContaAzulPage() {
                 </button>
               </div>
             ))}
-
             {(status?.fila ?? []).length === 0 && (
               <p className="text-slate-500 text-sm">Nenhuma pendência.</p>
             )}

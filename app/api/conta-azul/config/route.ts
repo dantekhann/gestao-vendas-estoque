@@ -31,8 +31,10 @@ export async function GET() {
       caListar<OpcaoCA>(token, "/v1/financeiro/categorias", {
         params: { tipo: "RECEITA" },
       }),
-      caListar<OpcaoCA>(token, "/v1/conta-financeira", {
-        params: { apenas_ativo: true },
+      // Mesmo endpoint da rota /opcoes. "/v1/conta-financeira" não existe na
+      // API v2 — era o que fazia as contas voltarem vazias aqui.
+      caListar<OpcaoCA>(token, "/v1/financeiro/contas-financeiras", {
+        params: { apenas_ativo: "true", mostrar_caixinha: "true" },
       }),
       caListar<OpcaoCA>(token, "/v1/financeiro/centros-de-custo", {
         params: { status: "ATIVO" },
