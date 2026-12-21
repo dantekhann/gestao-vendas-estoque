@@ -102,8 +102,8 @@ export async function GET() {
       produtos: lista,
       resumo: {
         total: lista.length,
-        comCategoria: lista.filter((p) => p.conta_azul_categoria_id).length,
-        semCategoria: lista.filter((p) => !p.conta_azul_categoria_id).length,
+        comCategoria: lista.filter((p) => ehUuid(p.conta_azul_categoria_id)).length,
+        semCategoria: lista.filter((p) => !ehUuid(p.conta_azul_categoria_id)).length,
         semVinculo: lista.filter((p) => !p.conta_azul_id).length,
         // SKUs sem regra no mapeamento: são os que caem na categoria padrão.
         semRegraSku: skusSemRegra(lista.map((p) => p.sku)).length,
@@ -226,7 +226,9 @@ export async function POST(request: Request) {
       }[] = [];
 
       for (const p of listaProdutos) {
-        if (p.conta_azul_categoria_id) continue;
+        // no bloco soCentro
+if (!ehUuid(p.conta_azul_categoria_id)) continue;
+if (ehUuid(p.conta_azul_centro_custo_id)) continue;
 
         const nomeProduto = String(p.nome ?? "");
         const produtoChave = chaveDeBusca(nomeProduto);
@@ -306,9 +308,8 @@ export async function POST(request: Request) {
 
       if (centrosOk) {
         for (const p of listaProdutos) {
-          if (!p.conta_azul_categoria_id) continue;
+          if (!ehUuid(p.conta_azul_categoria_id)) continue;
           if (ehUuid(p.conta_azul_centro_custo_id)) continue;
-
           const regra = regraDoSku(p.sku);
           if (!regra) continue;
 

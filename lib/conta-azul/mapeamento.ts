@@ -120,12 +120,71 @@ export type RegraRateio = { categoria: string; centro: CentroChave };
  * SKUs reais do catálogo (products.csv, 73 linhas).
  * Não existe DSP-BOLADOS, DSP-YERBA, DSP-YERBINHA nem DISPL1.
  */
+/**
+ * SKUs do banco (105 produtos). Os códigos do products.csv não valem.
+ * Centro: caixa/display/pote = atacado; unidade/bonificado = varejo.
+ */
 const REGRAS: Record<string, RegraRateio> = {
-  "DISPL-001": { categoria: "3.01.02.03", centro: "atacado" },
-  "YERBA-1000": { categoria: "3.01.02.03", centro: "atacado" },
-  "YERBA-1001": { categoria: "3.01.02.03", centro: "atacado" },
-  "POTEC-001": { categoria: "3.01.04.02", centro: "atacado" },
-  "POTEC-002": { categoria: "3.01.04.01", centro: "atacado" },
+  /* Displays e masters — Yerba Bolado e Bolados */
+  "DISPL1":           { categoria: "3.01.02.03", centro: "atacado" },
+  "1000":             { categoria: "3.01.02.03", centro: "atacado" },
+  "DSP-BOLADOS":      { categoria: "3.01.02.03", centro: "atacado" },
+  "DSP-BOLADOS-CX":   { categoria: "3.01.02.03", centro: "atacado" },
+  "DSP-MASTER-BOL":   { categoria: "3.01.02.03", centro: "atacado" },
+
+  /* Displays e masters — Yerba / Yerbinha (candidata escolhida: conta do produto) */
+  "DSP-YERBA":         { categoria: "3.01.02.01", centro: "atacado" },
+  "DSP-MASTER-YERBA":  { categoria: "3.01.02.01", centro: "atacado" },
+  "DSP-YERBINHA":      { categoria: "3.01.02.02", centro: "atacado" },
+  "DSP-MASTER-YERBINHA": { categoria: "3.01.02.02", centro: "atacado" },
+
+  /* Displays de 30g / 15g */
+  "1002": { categoria: "3.01.02.01", centro: "atacado" },
+  "064":  { categoria: "3.01.02.02", centro: "atacado" },
+
+  /* Caixas */
+  "CX-YERBA":    { categoria: "3.01.02.01", centro: "atacado" },
+  "CX-YERBINHA": { categoria: "3.01.02.02", centro: "atacado" },
+  "FPCT":        { categoria: "3.01.02.04", centro: "atacado" },
+  "FMIPCT":      { categoria: "3.01.02.05", centro: "atacado" },
+  "Fuminho":     { categoria: "3.01.02.06", centro: "atacado" },
+  "SEDAK1":      { categoria: "3.01.04.07", centro: "atacado" },
+
+  /* Potes de bolado — POTEC1 e POTEC2 têm o mesmo nome "Pote/100 bolados" */
+  "POTEC1":   { categoria: "3.01.04.02", centro: "atacado" },
+  "POTEC2":   { categoria: "3.01.04.02", centro: "atacado" },
+  "BOL-POTE": { categoria: "3.01.04.02", centro: "atacado" },
+
+  /* Yerba / Yerbinha / Fumo — unidades e bonificados */
+  "006":       { categoria: "3.01.01.01", centro: "varejo" },
+  "063":       { categoria: "3.01.01.02", centro: "varejo" },
+  "58":        { categoria: "3.01.01.03", centro: "varejo" },
+  "FUMOL1":    { categoria: "3.01.01.04", centro: "varejo" },
+  "1013":      { categoria: "3.01.01.05", centro: "varejo" },
+  "1012":      { categoria: "3.01.01.06", centro: "varejo" },
+  "555555555": { categoria: "3.01.01.07", centro: "varejo" },
+  "148":       { categoria: "3.01.01.08", centro: "varejo" },
+  "TABAC1":    { categoria: "3.01.02.07", centro: "atacado" },
+
+  /* Desmarola Grande — unidades */
+  "2001": { categoria: "3.01.03.01", centro: "varejo" },
+  "2002": { categoria: "3.01.03.02", centro: "varejo" },
+  "2003": { categoria: "3.01.03.03", centro: "varejo" },
+  "2004": { categoria: "3.01.03.04", centro: "varejo" },
+  "2005": { categoria: "3.01.03.05", centro: "varejo" },
+
+  /* Desmarola Grande — bonificados */
+  "2006": { categoria: "3.01.03.06", centro: "varejo" },
+  "2007": { categoria: "3.01.03.07", centro: "varejo" },
+  "2008": { categoria: "3.01.03.08", centro: "varejo" },
+  "2009": { categoria: "3.01.03.09", centro: "varejo" },
+  "2010": { categoria: "3.01.03.10", centro: "varejo" },
+
+  /* Piteiras OrC */
+  "038": { categoria: "3.01.04.03", centro: "atacado" },
+  "035": { categoria: "3.01.04.04", centro: "atacado" },
+  "036": { categoria: "3.01.04.05", centro: "atacado" },
+  "037": { categoria: "3.01.04.06", centro: "atacado" },
 };
 
 export const regraDoSku = (sku?: string | null): RegraRateio | null =>
