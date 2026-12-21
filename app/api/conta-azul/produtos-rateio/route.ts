@@ -102,6 +102,8 @@ export async function GET() {
       produtos: lista,
       resumo: {
         total: lista.length,
+        // Só UUID válido conta: a coluna é `text` e já teve placeholder
+        // gravado (<uuid_atacado>), que é truthy mas não é categoria.
         comCategoria: lista.filter((p) => ehUuid(p.conta_azul_categoria_id)).length,
         semCategoria: lista.filter((p) => !ehUuid(p.conta_azul_categoria_id)).length,
         semVinculo: lista.filter((p) => !p.conta_azul_id).length,
@@ -171,12 +173,8 @@ export async function POST(request: Request) {
 
       /**
        * Candidatos para um produto. O piso de 5 caracteres evita que uma
-       * sigla case com meio catálogo.
-       *
-       * A diferença para a versão anterior: agora todos os candidatos são
-       * reunidos antes de escolher. Antes, o primeiro `for` que casasse
-       * vencia — e um produto podia receber a conta de outra categoria só
-       * porque ela aparecia antes no plano de contas.
+       * sigla case com meio catálogo. Todos os candidatos são reunidos antes
+       * de escolher: o primeiro `for` que casar não vence mais.
        */
       function candidatos(produtoChave: string): OpcaoCA[] {
         const porId = new Map<string, OpcaoCA>();
@@ -226,9 +224,9 @@ export async function POST(request: Request) {
       }[] = [];
 
       for (const p of listaProdutos) {
-        // no bloco soCentro
-if (!ehUuid(p.conta_azul_categoria_id)) continue;
-if (ehUuid(p.conta_azul_centro_custo_id)) continue;
+        // Já tem categoria VÁLIDA: não é trabalho do auto.
+        // O centro desses é tratado no bloco soCentro, mais abaixo.
+        if (ehUuid(p.conta_azul_categoria_id)) continue;
 
         const nomeProduto = String(p.nome ?? "");
         const produtoChave = chaveDeBusca(nomeProduto);
@@ -310,6 +308,7 @@ if (ehUuid(p.conta_azul_centro_custo_id)) continue;
         for (const p of listaProdutos) {
           if (!ehUuid(p.conta_azul_categoria_id)) continue;
           if (ehUuid(p.conta_azul_centro_custo_id)) continue;
+
           const regra = regraDoSku(p.sku);
           if (!regra) continue;
 
