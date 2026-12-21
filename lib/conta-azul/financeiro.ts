@@ -1,11 +1,16 @@
 import { caFetch } from "./http";
 import type { TituloCA } from "./tipos";
-import { TIPO_PAGAMENTO, arred, somarMeses, valorParcela } from "./mapeamento";
+import {
+  TIPO_PAGAMENTO,
+  arred,
+  exigirUuid,
+  somarMeses,
+  valorParcela,
+} from "./mapeamento";
 import type { LinhaRateio } from "./rateio";
 
 // Formato do rateio enviado ao Conta Azul.
 //   ANINHADO -> categoria com valor, e dentro dela os centros de custo
-//              (equivale às telas "Adicionar categoria" + "Rateio de centro de custos")
 //   PLANO    -> uma linha por par categoria + centro (formato anterior)
 // Se a API recusar o aninhado, troque para "PLANO": nada mais muda.
 const FORMATO_RATEIO: "ANINHADO" | "PLANO" = "ANINHADO";
@@ -27,9 +32,7 @@ export type CategoriaRateio = {
   id_categoria: string;
   valor: number;
   porcentagem?: number;
-  // Caminho curto: a categoria inteira vai para um único centro.
   id_centro_custo?: string;
-  // Caminho de dois níveis: a categoria se divide entre centros.
   centros_de_custo?: CentroCustoRateio[];
 };
 
@@ -37,7 +40,6 @@ const centavos = (n: number) => Math.round(Number(n) * 100);
 
 // Divide `alvo` proporcionalmente a `valores`, em inteiros.
 // O resíduo de arredondamento cai na última posição, então a soma fecha exata.
-// Bases negativas entram como zero: aqui só se distribui valor positivo.
 function distribuicao(valores: number[], alvo: number): number[] {
   if (valores.length === 0) return [];
 
@@ -52,31 +54,32 @@ function distribuicao(valores: number[], alvo: number): number[] {
   }
 
   let acumulado = 0;
-
   return bases.map((v, i) => {
     const parcela =
       i === bases.length - 1
         ? alvo - acumulado
         : Math.round((alvo * v) / total);
-
     acumulado += parcela;
     return parcela;
   });
 }
 
-// Converte a lista plana (categoria + centro por linha) na árvore que a tela
-// do Conta Azul representa: categoria com valor, e dentro dela os centros.
-//
-// REGRA QUE IMPORTA: desconto e frete são linhas de ajuste (`sem_porcentagem`).
-// Elas NÃO entram na base do percentual e NÃO são redistribuídas — vão com o
-// valor exato, positivo (frete) ou negativo (desconto). Só as categorias de
-// item são proporcionais, e o alvo delas é o total do título MENOS os ajustes.
-//
-// No exemplo do ERP: itens somam 756,50, desconto -37,82, frete +45,00,
-// total 763,68. As porcentagens (45,34%, 25,78%...) são sobre 756,50.
+/**
+ * Converte a lista plana (categoria + centro por linha) na árvore que a tela
+ * do Conta Azul representa: categoria com valor, e dentro dela os centros.
+ *
+ * REGRA QUE IMPORTA: desconto e frete são linhas de ajuste (`sem_porcentagem`).
+ * Elas NÃO entram na base do percentual e NÃO são redistribuídas — vão com o
+ * valor exato, positivo (frete) ou negativo (desconto). Só as categorias de
+ * item são proporcionais, e o alvo delas é o total do título MENOS os ajustes.
+ *
+ * `centroFallback` preenche a categoria que ficou sem nenhum centro. Sem isso
+ * a API recusa o rateio inteiro por categoria sem centro de custo.
+ */
 export function agruparRateio(
   linhas: LinhaRateio[],
   totalTitulo: number,
+  centroFallback?: string | null,
 ): CategoriaRateio[] {
   const ordem: string[] = [];
   const grupos = new Map<
@@ -92,6 +95,10 @@ export function agruparRateio(
   for (const l of linhas) {
     const idCategoria = l.id_categoria;
     if (!idCategoria) continue;
+
+    // Só UUID de verdade entra no payload. Foi assim que "<uuid_atacado>"
+    // virou 400 no POST.
+    exigirUuid(idCategoria, `id_categoria do rateio (${l.nome ?? "item"})`);
 
     const valor = centavos(l.valor);
     if (valor === 0) continue;
@@ -115,6 +122,7 @@ export function agruparRateio(
 
     const idCentro = l.id_centro_custo;
     if (idCentro) {
+      exigirUuid(idCentro, `id_centro_custo do rateio (${l.nome ?? "item"})`);
       if (!g.centros.has(idCentro)) g.ordemCentros.push(idCentro);
       g.centros.set(idCentro, (g.centros.get(idCentro) ?? 0) + valor);
     }
@@ -124,8 +132,6 @@ export function agruparRateio(
 
   const alvo = centavos(totalTitulo);
 
-  // Separa o que é item do que é ajuste. Ajuste entra com valor fixo;
-  // o resto do título é o que sobra para as categorias de item.
   const idsAjuste = ordem.filter((id) => grupos.get(id)!.ehAjuste);
   const idsItem = ordem.filter((id) => !grupos.get(id)!.ehAjuste);
 
@@ -135,23 +141,17 @@ export function agruparRateio(
   );
 
   const alvoItens = alvo - somaAjustes;
-
   if (alvoItens < 0) {
     throw new Error(
       `Rateio inconsistente: desconto e frete somam ` +
         `${(somaAjustes / 100).toFixed(2)} e o título vale ` +
         `${(alvo / 100).toFixed(2)}, sobrando ` +
-        `${(alvoItens / 100).toFixed(2)} para os itens. ` +
-        `Revise o desconto da venda.`,
+        `${(alvoItens / 100).toFixed(2)} para os itens. Revise o desconto.`,
     );
   }
 
-  // Valores das categorias de item: proporcionais ao subtotal de cada uma,
-  // fechando em alvoItens.
   const basesItem = idsItem.map((id) => grupos.get(id)?.centavos ?? 0);
   const valoresItem = distribuicao(basesItem, alvoItens);
-
-  // Percentual só sobre as categorias de item, sobre os valores ajustados.
   const porcentagensItem = distribuicao(valoresItem, 10000);
 
   const saida: CategoriaRateio[] = [];
@@ -159,7 +159,6 @@ export function agruparRateio(
   idsItem.forEach((idCategoria, i) => {
     const g = grupos.get(idCategoria)!;
     const valorCategoria = valoresItem[i];
-
     if (valorCategoria === 0) return;
 
     const basesCentro = g.ordemCentros.map((id) => g.centros.get(id) ?? 0);
@@ -193,6 +192,10 @@ export function agruparRateio(
           ? { porcentagem: arred(c.porcentagemCentavos / 100) }
           : {}),
       }));
+    } else if (centroFallback) {
+      // Nenhum centro na linha de origem: herda o padrão em vez de sair
+      // sem centro, o que faria a API recusar a categoria.
+      no.id_centro_custo = centroFallback;
     }
 
     saida.push(no);
@@ -222,6 +225,8 @@ export function agruparRateio(
         id_centro_custo: c.id,
         valor: arred(c.centavos / 100),
       }));
+    } else if (centroFallback) {
+      no.id_centro_custo = centroFallback;
     }
 
     saida.push(no);
@@ -233,15 +238,28 @@ export function agruparRateio(
 const somaCentavos = (itens: { valor: number }[]) =>
   itens.reduce((s, i) => s + centavos(i.valor), 0);
 
-// Monta o rateio no formato configurado e confere que ele fecha no total do
-// título. Rateio em aberto faz a API recusar o lançamento inteiro.
-function fecharRateio(linhas: LinhaRateio[], total: number) {
+/** Monta o rateio no formato configurado e confere que fecha no total. */
+function fecharRateio(
+  linhas: LinhaRateio[],
+  total: number,
+  centroFallback?: string | null,
+) {
   const alvo = centavos(total);
 
   if (FORMATO_RATEIO === "PLANO") {
     // Só zero sai fora. Negativo (desconto) faz parte do rateio e precisa
     // ser enviado, senão a soma não fecha no total do título.
-    const plano = linhas.filter((l) => centavos(l.valor) !== 0);
+    const plano = linhas
+      .filter((l) => centavos(l.valor) !== 0)
+      .map((l) => {
+        exigirUuid(l.id_categoria, "id_categoria do rateio");
+        if (l.id_centro_custo) {
+          exigirUuid(l.id_centro_custo, "id_centro_custo do rateio");
+        }
+        return l.id_centro_custo || !centroFallback
+          ? l
+          : { ...l, id_centro_custo: centroFallback };
+      });
 
     if (plano.length === 0) {
       throw new Error("Rateio vazio: nenhuma linha com valor para enviar.");
@@ -258,10 +276,22 @@ function fecharRateio(linhas: LinhaRateio[], total: number) {
     return plano;
   }
 
-  const arvore = agruparRateio(linhas, total);
+  const arvore = agruparRateio(linhas, total, centroFallback);
 
   if (arvore.length === 0) {
     throw new Error("Rateio vazio: nenhuma categoria com valor para enviar.");
+  }
+
+  // Categoria sem centro passaria aqui e só falharia no ERP.
+  const semCentro = arvore.filter(
+    (c) => !c.id_centro_custo && !c.centros_de_custo?.length,
+  );
+  if (semCentro.length > 0) {
+    throw new Error(
+      `Rateio sem centro de custo em ${semCentro.length} categoria(s). ` +
+        `Defina o centro em cada produto ou um centro de custo padrão em ` +
+        `conta_azul_config — o Conta Azul recusa categoria sem centro.`,
+    );
   }
 
   const soma = somaCentavos(arvore);
@@ -275,9 +305,11 @@ function fecharRateio(linhas: LinhaRateio[], total: number) {
   return arvore;
 }
 
-// Cria o título em Contas a Receber com o rateio por item.
-// Use SOMENTE se a venda aprovada não gerar a conta a receber automaticamente,
-// caso contrário o valor entra duas vezes.
+/**
+ * Cria o título em Contas a Receber com o rateio por item.
+ * Use SOMENTE se a venda aprovada não gerar a conta a receber automaticamente,
+ * caso contrário o valor entra duas vezes.
+ */
 export async function criarContaAReceber(params: {
   token: string;
   vendaId: string;
@@ -290,6 +322,8 @@ export async function criarContaAReceber(params: {
   idContaFinanceira: string;
   rateio: LinhaRateio[];
   parcelas?: number;
+  /** Centro aplicado a categorias que ficaram sem centro próprio. */
+  idCentroFallback?: string | null;
 }) {
   const {
     token,
@@ -303,17 +337,18 @@ export async function criarContaAReceber(params: {
     idContaFinanceira,
     rateio,
     parcelas,
+    idCentroFallback,
   } = params;
 
   const total = arred(valor);
-
   if (!(total > 0)) {
     throw new Error(`Título com valor inválido (${valor}). Nada foi enviado.`);
   }
 
-  if (!idContaFinanceira) {
-    throw new Error("Conta financeira não definida. Nada foi enviado.");
-  }
+  // Antes era só `if (!idContaFinanceira)`: string vazia passava e só
+  // quebrava no POST, sem dizer qual campo.
+  const contaFinanceira = exigirUuid(idContaFinanceira, "id_conta_financeira");
+  const cliente = exigirUuid(idCliente, "id_cliente do título");
 
   const metodo = TIPO_PAGAMENTO[formaPagamento];
   const quantidade = Math.min(
@@ -321,13 +356,13 @@ export async function criarContaAReceber(params: {
     MAX_PARCELAS,
   );
 
-  const rateioFinal = fecharRateio(rateio, total);
+  const rateioFinal = fecharRateio(rateio, total, idCentroFallback);
 
   const condicao_pagamento = {
     parcelas: Array.from({ length: quantidade }, (_, idx) => ({
       descricao: `Parcela ${idx + 1}`,
       data_vencimento: somarMeses(data, idx),
-      conta_financeira: idContaFinanceira,
+      conta_financeira: contaFinanceira,
       detalhe_valor: { valor_bruto: valorParcela(total, quantidade, idx) },
       ...(metodo ? { metodo_pagamento: metodo } : {}),
     })),
@@ -337,12 +372,12 @@ export async function criarContaAReceber(params: {
     descricao,
     data_competencia: data,
     valor: total,
-    conta_financeira: idContaFinanceira,
-    id_cliente: idCliente,
+    conta_financeira: contaFinanceira,
+    id_cliente: cliente,
     ...(observacao ? { observacao } : {}),
-    // Chave de idempotência do seu lado: evita duplicidade em reenvio
+    // Idempotência do nosso lado: evita duplicidade em reenvio.
     referencia_externa: `venda:${vendaId}`,
-    // Rateio do lançamento inteiro (não por parcela), como a própria tela avisa.
+    // Rateio do lançamento inteiro (não por parcela).
     rateio: rateioFinal,
     condicao_pagamento,
   };

@@ -1,4 +1,4 @@
-import { arred } from "./mapeamento";
+import { arred, ehUuid } from "./mapeamento";
 
 export type LinhaRateio = {
   id_categoria: string;
@@ -77,8 +77,8 @@ function proporcional(grupos: Grupo[], alvo: number): number[] {
  *  - desconto e frete herdam o centro de custo do grupo de maior valor;
  *  - a soma fecha exatamente em `valorTotal`.
  *
- * O percentual não é calculado aqui: fica para o agruparRateio, sobre a soma
- * das linhas de item (como a tela do ERP faz — 343 / 756,50 = 45,34%).
+ * Qualquer id que não seja UUID é tratado como ausente: coluna `text` aceita
+ * "<uuid_atacado>", e o erro só apareceria no POST do título, com 400 opaco.
  */
 export function montarRateio(
   itens: ItemBase[],
@@ -88,13 +88,26 @@ export function montarRateio(
 ): ResultadoRateio {
   const semCategoria: string[] = [];
 
+  const catPadrao = ehUuid(padrao.id_categoria) ? padrao.id_categoria : null;
+  const ctrPadrao = ehUuid(padrao.id_centro_custo)
+    ? padrao.id_centro_custo
+    : null;
+  const catDesconto = ehUuid(padrao.id_categoria_desconto)
+    ? padrao.id_categoria_desconto
+    : null;
+  const catFrete = ehUuid(padrao.id_categoria_frete)
+    ? padrao.id_categoria_frete
+    : null;
+
   const resolvidos = itens.map((i) => {
-    const categoria = i.id_categoria ?? padrao.id_categoria;
+    const categoria = ehUuid(i.id_categoria) ? i.id_categoria : catPadrao;
     if (!categoria) semCategoria.push(i.nome);
 
     return {
       categoria: categoria ?? "",
-      centro: i.id_centro_custo ?? padrao.id_centro_custo ?? undefined,
+      centro: ehUuid(i.id_centro_custo)
+        ? i.id_centro_custo
+        : (ctrPadrao ?? undefined),
       // Subtotal negativo (devolução) não serve de base.
       centavos: emCentavos(Math.max(0, Number(i.subtotal) || 0)),
     };
@@ -123,6 +136,8 @@ export function montarRateio(
   }
 
   const grupos = [...mapa.values()];
+  if (grupos.length === 0) return { linhas: [], semCategoria };
+
   const baseItens = grupos.reduce((s, g) => s + g.centavos, 0);
 
   const frete = emCentavos(Math.max(0, Number(ajustes?.frete) || 0));
@@ -137,7 +152,7 @@ export function montarRateio(
       ? descontoInformado
       : Math.max(0, baseItens + frete - alvo);
 
-  const maior = grupos.length > 0 ? grupos[indiceMaior(grupos)] : undefined;
+  const maior = grupos[indiceMaior(grupos)];
   const centroMaior = maior?.centro;
 
   const linhas: LinhaRateio[] = grupos
@@ -150,10 +165,18 @@ export function montarRateio(
     .filter((l) => l.valor !== 0);
 
   if (desconto > 0) {
+    // Sem conta de desconto configurada, herda a do maior grupo: o total
+    // continua fechando, só não fica na conta contábil correta.
+    const categoriaDesconto = catDesconto ?? maior?.categoria ?? null;
+    if (!categoriaDesconto) {
+      throw new Error(
+        `Desconto de ${(desconto / 100).toFixed(2)} sem id_categoria_desconto ` +
+          `em conta_azul_config e sem grupo de item para herdar a conta.`,
+      );
+    }
+
     linhas.push({
-      // Sem conta de desconto configurada, cai na do maior grupo: o total
-      // continua fechando, só não fica na conta contábil correta.
-      id_categoria: padrao.id_categoria_desconto ?? maior?.categoria ?? "",
+      id_categoria: categoriaDesconto,
       ...(centroMaior ? { id_centro_custo: centroMaior } : {}),
       valor: arred(-desconto / 100),
       sem_porcentagem: true,
@@ -161,8 +184,16 @@ export function montarRateio(
   }
 
   if (frete > 0) {
+    const categoriaFrete = catFrete ?? maior?.categoria ?? null;
+    if (!categoriaFrete) {
+      throw new Error(
+        `Frete de ${(frete / 100).toFixed(2)} sem id_categoria_frete em ` +
+          `conta_azul_config e sem grupo de item para herdar a conta.`,
+      );
+    }
+
     linhas.push({
-      id_categoria: padrao.id_categoria_frete ?? maior?.categoria ?? "",
+      id_categoria: categoriaFrete,
       ...(centroMaior ? { id_centro_custo: centroMaior } : {}),
       valor: arred(frete / 100),
       sem_porcentagem: true,
@@ -188,11 +219,21 @@ export function montarRateio(
     };
   }
 
-  const final = linhas.filter(
-    (l) => l.valor !== 0 && l.id_categoria !== "",
-  );
+  // O filtro de id_categoria vazio era feito só no fim: se a linha caísse
+  // aqui, a soma já teria sido conferida com ela dentro. Agora não sobra
+  // categoria inválida em nenhum ponto do fluxo.
+  const final = linhas.filter((l) => l.valor !== 0 && ehUuid(l.id_categoria));
 
   if (final.length === 0) return { linhas: [], semCategoria };
+
+  const somaFinal = final.reduce((s, l) => s + emCentavos(l.valor), 0);
+  if (somaFinal !== alvo) {
+    throw new Error(
+      `Rateio não fecha: as linhas somam ${(somaFinal / 100).toFixed(2)} e o ` +
+        `título vale ${(alvo / 100).toFixed(2)}.`,
+    );
+  }
+
   return { linhas: final, semCategoria };
 }
 
@@ -208,10 +249,10 @@ export function ratearParaValor(
   if (alvo <= 0) return [];
 
   const grupos: Grupo[] = linhas
-    .filter((l) => l.id_categoria)
+    .filter((l) => ehUuid(l.id_categoria))
     .map((l) => ({
       categoria: l.id_categoria,
-      centro: l.id_centro_custo,
+      centro: ehUuid(l.id_centro_custo) ? l.id_centro_custo : undefined,
       centavos: emCentavos(l.valor),
     }));
 

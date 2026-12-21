@@ -1,3 +1,5 @@
+// lib/conta-azul/mapeamento.ts
+
 export const TIPO_PAGAMENTO: Record<string, string | undefined> = {
   PIX: "PIX_PAGAMENTO_INSTANTANEO",
   CARTAO: "CARTAO_CREDITO",
@@ -10,24 +12,23 @@ export const TIPO_PAGAMENTO: Record<string, string | undefined> = {
 
 export const arred = (n: number) => Number(Number(n).toFixed(2));
 
-// Data sem hora, como o Postgres devolve uma coluna do tipo `date`.
+/* ------------------------------------------------------------------ */
+/* Datas                                                              */
+/* ------------------------------------------------------------------ */
+
 const SO_DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 export function dataISO(valor: string | Date): string {
-  // "2026-11-03" já é a data que interessa. Passar por Date joga para
-  // 00:00 UTC e, ao formatar em São Paulo, volta um dia.
   if (typeof valor === "string" && SO_DATA.test(valor)) return valor;
 
   const d = valor instanceof Date ? valor : new Date(valor);
   if (Number.isNaN(d.getTime())) throw new Error(`Data inválida: ${valor}`);
 
-  // en-CA devolve YYYY-MM-DD direto
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",
   }).format(d);
 }
 
-// Soma meses preservando o dia quando possível (31/01 + 1 mês → último dia de fev).
 export function somarMeses(data: string, meses: number): string {
   const [ano, mes, dia] = data.split("-").map(Number);
   if (!ano || !mes || !dia) return data;
@@ -37,6 +38,235 @@ export function somarMeses(data: string, meses: number): string {
 
   return d.toISOString().slice(0, 10);
 }
+
+/* ------------------------------------------------------------------ */
+/* UUID                                                               */
+/* ------------------------------------------------------------------ */
+
+export const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function ehUuid(valor: string | null | undefined): valor is string {
+  return typeof valor === "string" && UUID_RE.test(valor);
+}
+
+// Colunas são `text`: sem isso, "<uuid_atacado>" grava e só explode no POST.
+export function exigirUuid(
+  valor: string | null | undefined,
+  campo: string,
+): string {
+  if (!ehUuid(valor)) {
+    throw new Error(
+      `${campo} inválido (${valor ?? "vazio"}): não é um UUID do Conta Azul. ` +
+        `Preencha pela aba Rateio de produtos para não digitar ID à mão.`,
+    );
+  }
+  return valor;
+}
+
+/* ------------------------------------------------------------------ */
+/* Opções do ERP                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Item cru de /v1/financeiro/categorias e /v1/financeiro/centros-de-custo.
+ * Aceita as formas que o ERP já devolveu e a forma normalizada por opcoesDe().
+ */
+export type OpcaoCA = {
+  id?: string | null;
+  value?: string | null;
+  codigo?: string | null;
+  nome?: string | null;
+  label?: string | null;
+};
+
+const textoDaOpcao = (o: OpcaoCA) => String(o.nome ?? o.label ?? "").trim();
+const idDaOpcao = (o: OpcaoCA) => String(o.id ?? o.value ?? "").trim();
+
+const semAcento = (s: string) =>
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** "3.01.02.03 - Yerba Bolado (Display)" → "3.01.02.03" */
+export function codigoContabil(opcao: OpcaoCA): string {
+  const bruto = String(opcao.codigo ?? textoDaOpcao(opcao)).trim();
+  const m = bruto.match(/^(\d+(?:\.\d+)*)/);
+  return m ? m[1] : bruto;
+}
+
+/**
+ * Centros de custo não têm código na API — só nome.
+ * A regra aponta para uma chave semântica, nunca para "002".
+ */
+export type CentroChave =
+  | "varejo"
+  | "atacado"
+  | "producao"
+  | "logistica"
+  | "administrativo"
+  | "comercial";
+
+const CENTRO_FRAGMENTO: Record<CentroChave, string> = {
+  varejo: "varejo",
+  atacado: "atacado",
+  producao: "producao",
+  logistica: "logistica",
+  administrativo: "administrativo",
+  comercial: "comercial",
+};
+
+export type RegraRateio = { categoria: string; centro: CentroChave };
+
+/**
+ * SKUs reais do catálogo (products.csv, 73 linhas).
+ * Não existe DSP-BOLADOS, DSP-YERBA, DSP-YERBINHA nem DISPL1.
+ */
+const REGRAS: Record<string, RegraRateio> = {
+  "DISPL-001": { categoria: "3.01.02.03", centro: "atacado" },
+  "YERBA-1000": { categoria: "3.01.02.03", centro: "atacado" },
+  "YERBA-1001": { categoria: "3.01.02.03", centro: "atacado" },
+  "POTEC-001": { categoria: "3.01.04.02", centro: "atacado" },
+  "POTEC-002": { categoria: "3.01.04.01", centro: "atacado" },
+};
+
+export const regraDoSku = (sku?: string | null): RegraRateio | null =>
+  sku ? (REGRAS[sku.trim().toUpperCase()] ?? null) : null;
+
+/** Match exato pelo código; se não houver, aceita prefixo único. */
+export function idDaCategoria(
+  codigo: string,
+  categorias: OpcaoCA[],
+): string | null {
+  const alvo = codigo.trim();
+  if (!alvo) return null;
+
+  const exata = categorias.find((c) => codigoContabil(c) === alvo);
+  if (exata) return idDaOpcao(exata) || null;
+
+  const porPrefixo = categorias.filter((c) =>
+    codigoContabil(c).startsWith(alvo),
+  );
+  // Ambiguidade não é escolha: duas contas começando com "3.01.02" não são
+  // a mesma conta, e pegar a primeira gravaria rateio na errada.
+  if (porPrefixo.length === 1) return idDaOpcao(porPrefixo[0]) || null;
+
+  return null;
+}
+
+export function idDoCentro(
+  chave: CentroChave,
+  centros: OpcaoCA[],
+): string | null {
+  const frag = CENTRO_FRAGMENTO[chave];
+  const achado = centros.find((c) => semAcento(textoDaOpcao(c)).includes(frag));
+  return achado ? idDaOpcao(achado) || null : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Resolução do rateio                                                */
+/* ------------------------------------------------------------------ */
+
+export type Origem = "banco" | "regra" | "padrao";
+
+export type RateioResolvido = {
+  id_categoria: string | null;
+  id_centro_custo: string | null;
+  /** Origem da categoria — é o campo que decide o rateio. */
+  origem: Origem;
+  origemCategoria: Origem | "nenhuma";
+  origemCentro: Origem | "nenhuma";
+};
+
+/**
+ * Categoria e centro resolvem EM SEPARADO, cada um com a sua cadeia:
+ *   banco → regra de SKU → padrão
+ *
+ * Antes era tudo-ou-nada: se o produto tinha categoria no banco mas centro
+ * nulo, o centro saía nulo e o Conta Azul recusava a categoria. Agora o
+ * centro cai no padrão (ou na regra) sem perder a categoria escolhida na tela.
+ */
+export function resolverRateio(args: {
+  sku?: string | null;
+  doBanco?: { id_categoria?: string | null; id_centro_custo?: string | null };
+  categorias: OpcaoCA[];
+  centros: OpcaoCA[];
+  padrao?: {
+    id_categoria?: string | null;
+    id_centro_custo_padrao?: string | null;
+  };
+}): RateioResolvido {
+  const { sku, doBanco, categorias, centros, padrao } = args;
+
+  // Banco: só vale UUID de verdade.
+  const catBanco = ehUuid(doBanco?.id_categoria) ? doBanco.id_categoria : null;
+  const ctrBanco = ehUuid(doBanco?.id_centro_custo)
+    ? doBanco.id_centro_custo
+    : null;
+
+  // Regra de SKU: resolve por código/nome no plano de contas.
+  const regra = regraDoSku(sku);
+  const catRegra = regra ? idDaCategoria(regra.categoria, categorias) : null;
+  const ctrRegra = regra ? idDoCentro(regra.centro, centros) : null;
+
+  // Padrão: também só UUID válido.
+  const catPadrao = ehUuid(padrao?.id_categoria) ? padrao.id_categoria : null;
+  const ctrPadrao = ehUuid(padrao?.id_centro_custo_padrao)
+    ? padrao.id_centro_custo_padrao
+    : null;
+
+  const id_categoria = catBanco ?? catRegra ?? catPadrao;
+  const id_centro_custo = ctrBanco ?? ctrRegra ?? ctrPadrao;
+
+  const origemCategoria: RateioResolvido["origemCategoria"] = catBanco
+    ? "banco"
+    : catRegra
+      ? "regra"
+      : catPadrao
+        ? "padrao"
+        : "nenhuma";
+
+  const origemCentro: RateioResolvido["origemCentro"] = ctrBanco
+    ? "banco"
+    : ctrRegra
+      ? "regra"
+      : ctrPadrao
+        ? "padrao"
+        : "nenhuma";
+
+  // Falhas específicas da regra: aqui o silêncio é pior que o erro.
+  if (regra && !catRegra) {
+    throw new Error(
+      `SKU ${sku}: a conta ${regra.categoria} não existe no plano de contas ` +
+        `recebido do Conta Azul (${categorias.length} categoria(s) listada(s)).`,
+    );
+  }
+  if (regra && !id_centro_custo) {
+    throw new Error(
+      `SKU ${sku}: centro de custo "${regra.centro}" não encontrado. ` +
+        `O ERP devolveu ${centros.length} centro(s) — confira a listagem de ` +
+        `centros de custo ou defina um centro padrão.`,
+    );
+  }
+
+  return {
+    id_categoria,
+    id_centro_custo,
+    origem: origemCategoria === "nenhuma" ? "padrao" : origemCategoria,
+    origemCategoria,
+    origemCentro,
+  };
+}
+
+/** Diagnóstico: SKUs do banco que ainda caem no fallback. */
+export function skusSemRegra(skus: (string | null | undefined)[]): string[] {
+  return skus
+    .filter((s): s is string => !!s)
+    .filter((s) => !regraDoSku(s))
+    .sort();
+}
+
+/* ------------------------------------------------------------------ */
+/* Payload da venda                                                   */
+/* ------------------------------------------------------------------ */
 
 export type VendaLocal = {
   id: string;
@@ -60,8 +290,11 @@ export type ItemLocal = {
 
 export type ProdutoMapa = Record<
   string,
-  { conta_azul_id: string; nome: string }
+  { conta_azul_id: string; nome: string; sku?: string | null }
 >;
+
+/** Preço unitário zero é recusado pela API e derruba a venda inteira. */
+export const PERMITIR_ITEM_ZERO = false;
 
 export function montarPayloadVenda(params: {
   venda: VendaLocal;
@@ -70,8 +303,8 @@ export function montarPayloadVenda(params: {
   idClienteContaAzul: string;
   numero: number;
   /**
-   * Quando a API financeira cria o título com rateio, a venda NÃO pode mandar
-   * condicao_pagamento: o Conta Azul geraria um segundo título do mesmo valor.
+   * Com a API financeira ativa o título nasce em criarContaAReceber(rateio).
+   * Mandar condicao_pagamento aqui também gera um SEGUNDO título do mesmo valor.
    */
   gerarTituloPelaVenda?: boolean;
   config: {
@@ -80,26 +313,39 @@ export function montarPayloadVenda(params: {
     id_centro_custo?: string | null;
   };
 }) {
-  const { venda, itens, produtos, idClienteContaAzul, numero, config } = params;
+  const { venda, itens, produtos, numero, config } = params;
 
-  // Default true preserva o comportamento antigo em qualquer outro chamador.
   const gerarTituloPelaVenda = params.gerarTituloPelaVenda ?? true;
+
+  const idCliente = exigirUuid(
+    params.idClienteContaAzul,
+    "id_cliente do cliente",
+  );
+  const idContaFinanceira = exigirUuid(
+    config.id_conta_financeira,
+    "id_conta_financeira",
+  );
+  if (config.id_categoria != null) {
+    exigirUuid(config.id_categoria, "id_categoria padrão");
+  }
+  if (config.id_centro_custo != null) {
+    exigirUuid(config.id_centro_custo, "id_centro_custo padrão");
+  }
+
+  if (itens.length === 0) {
+    throw new Error(`Venda ${venda.id}: sem itens para enviar.`);
+  }
 
   const dataVenda = dataISO(venda.created_at ?? new Date());
 
-  const somaItens = arred(
-    itens.reduce((s, i) => s + Number(i.subtotal), 0),
-  );
+  const somaItens = arred(itens.reduce((s, i) => s + Number(i.subtotal), 0));
 
   const frete = arred(Number(venda.frete ?? 0));
 
-  // Desconto e tarifa são abatimentos: o Conta Azul só tem um campo de desconto.
   const deducoesInformadas = arred(
     Number(venda.desconto ?? 0) + Number(venda.tarifa ?? 0),
   );
 
-  // Se as colunas novas estiverem vazias, a diferença vira desconto,
-  // para o total do Conta Azul nunca divergir do seu banco.
   const diferenca = arred(somaItens - Number(venda.valor_total));
   const desconto =
     deducoesInformadas > 0 ? deducoesInformadas : Math.max(0, diferenca);
@@ -110,10 +356,33 @@ export function montarPayloadVenda(params: {
     24,
   );
 
+  const itensPayload = itens.map((i) => {
+    const produto = produtos[i.produto_id];
+    if (!produto) {
+      throw new Error(
+        `Venda ${venda.id}: produto ${i.produto_id} sem vínculo com o Conta Azul.`,
+      );
+    }
+    exigirUuid(produto.conta_azul_id, `conta_azul_id de ${produto.nome}`);
+
+    const valor = arred(Number(i.preco_unitario));
+    if (valor <= 0 && !PERMITIR_ITEM_ZERO) {
+      throw new Error(
+        `Venda ${venda.id}: "${produto.nome}" com preço unitário zero. ` +
+          `A API recusa a linha e derruba a venda inteira.`,
+      );
+    }
+
+    return {
+      id: produto.conta_azul_id,
+      descricao: produto.nome,
+      quantidade: Number(i.quantidade),
+      valor,
+    };
+  });
+
   return {
-    id_cliente: idClienteContaAzul,
-    // Sem lastro confiável (0), omite e deixa o ERP numerar:
-    // mandar um número inventado resulta em 422 de número já utilizado.
+    id_cliente: idCliente,
     ...(numero > 0 ? { numero } : {}),
     situacao: "APROVADO" as const,
     data_venda: dataVenda,
@@ -122,12 +391,7 @@ export function montarPayloadVenda(params: {
       ? { id_centro_custo: config.id_centro_custo }
       : {}),
     observacoes: venda.observacao ?? undefined,
-    itens: itens.map((i) => ({
-      id: produtos[i.produto_id].conta_azul_id,
-      descricao: produtos[i.produto_id].nome,
-      quantidade: Number(i.quantidade),
-      valor: arred(Number(i.preco_unitario)),
-    })),
+    itens: itensPayload,
     ...(desconto > 0 || frete > 0
       ? {
           composicao_de_valor: {
@@ -138,14 +402,11 @@ export function montarPayloadVenda(params: {
           },
         }
       : {}),
-    // Sem a API financeira, o condicao_pagamento é quem gera o título na venda.
-    // Com a API financeira, o título nasce de criarContaAReceber(rateio) — e
-    // mandar os dois aqui produz dois títulos de mesmo valor.
     ...(gerarTituloPelaVenda
       ? {
           condicao_pagamento: {
             ...(tipoPagamento ? { tipo_pagamento: tipoPagamento } : {}),
-            id_conta_financeira: config.id_conta_financeira,
+            id_conta_financeira: idContaFinanceira,
             opcao_condicao_pagamento:
               quantidadeParcelas > 1 ? `${quantidadeParcelas}x` : "À vista",
             parcelas: Array.from({ length: quantidadeParcelas }, (_, idx) => ({
@@ -163,7 +424,6 @@ export function montarPayloadVenda(params: {
   };
 }
 
-// Divide o total em parcelas iguais, com a sobra de centavos na primeira.
 export function valorParcela(
   total: number,
   quantidade: number,

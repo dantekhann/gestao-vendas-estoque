@@ -1,4 +1,4 @@
-import { caFetch, mensagemDeErro } from "./http";
+import { caFetch, caListar, mensagemDeErro } from "./http";
 import { obterAccessToken } from "./token";
 import { supabaseAdmin } from "./infra";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -8,6 +8,9 @@ import {
   montarPayloadVenda,
   dataISO,
   arred,
+  resolucaoParaLog,
+  resolverRateio,
+  type OpcaoCA,
   type ProdutoMapa,
 } from "./mapeamento";
 import { montarRateio, type LinhaRateio } from "./rateio";
@@ -15,9 +18,62 @@ import { criarContaAReceber } from "./financeiro";
 import type { ProximoNumeroCA, VendaCA } from "./tipos";
 
 // Tempo que um envio pode ficar em andamento antes de ser considerado morto.
-// Exportado porque o lote em /api/conta-azul/sync usa o mesmo valor: se os dois
-// divergirem, o lote puxa vendas que ainda estão sendo enviadas.
+// Exportado porque o lote em /api/conta-azul/sync usa o mesmo valor.
 export const LOCK_MINUTOS = 15;
+
+/* ------------------------------------------------------------------ */
+/* Opções do ERP                                                      */
+/* ------------------------------------------------------------------ */
+
+const CAMINHO_CATEGORIAS = "/v1/financeiro/categorias";
+const CAMINHO_CENTROS = "/v1/financeiro/centros-de-custo";
+
+type OpcoesERP = { categorias: OpcaoCA[]; centros: OpcaoCA[] };
+
+const TTL_OPCOES_MS = 5 * 60_000;
+let cacheOpcoes: (OpcoesERP & { em: number }) | null = null;
+
+/**
+ * Mesmos parâmetros usados em app/api/conta-azul/produtos-rateio/route.ts:
+ * o caListar recebe as queries dentro de `params`.
+ * Antes ia { pagina, tamanho_pagina } e a listagem não filtrava nada.
+ */
+async function carregarOpcoes(token: string): Promise<OpcoesERP> {
+  if (cacheOpcoes && Date.now() - cacheOpcoes.em < TTL_OPCOES_MS) {
+    return { categorias: cacheOpcoes.categorias, centros: cacheOpcoes.centros };
+  }
+
+  const [cat, ctr] = await Promise.all([
+    caListar<OpcaoCA>(token, CAMINHO_CATEGORIAS, {
+      params: { tipo: "RECEITA" },
+    }),
+    caListar<OpcaoCA>(token, CAMINHO_CENTROS, {
+      params: { status: "ATIVO" },
+    }),
+  ]);
+
+  if (!cat.ok) {
+    throw new Error(
+      `Não foi possível listar as categorias do Conta Azul: ${cat.erro}. ` +
+        `Se for 401, reautorize a integração no painel.`,
+    );
+  }
+
+  if (!ctr.ok) {
+    console.warn(
+      `[conta-azul] centros de custo não listados: ${ctr.erro}. ` +
+        `A resolução de centro por nome fica indisponível nesta execução.`,
+    );
+  }
+
+  const opcoes: OpcoesERP = {
+    categorias: cat.itens,
+    centros: ctr.ok ? ctr.itens : [],
+  };
+
+  cacheOpcoes = { ...opcoes, em: Date.now() };
+  return opcoes;
+}
 
 async function proximoNumero(
   token: string,
@@ -37,7 +93,6 @@ async function proximoNumero(
     }
   }
 
-  // Reserva: continua a sequência das vendas já enviadas.
   const { data } = await sb
     .from("vendas")
     .select("conta_azul_numero")
@@ -48,12 +103,10 @@ async function proximoNumero(
 
   const ultimo = Number(data?.conta_azul_numero ?? 0) || 0;
 
-  // 0 = sem lastro. O chamador omite o campo e o ERP numera.
-  // Antes devolvia 1, o que colidia com qualquer venda existente no ERP.
+  // 0 = sem lastro: o chamador omite o campo e o ERP numera.
   return ultimo > 0 ? ultimo + 1 : 0;
 }
 
-// Data ISO a partir da qual o lock deixa de valer.
 export function lockExpiradoEm(agora = Date.now()): string {
   return new Date(agora - LOCK_MINUTOS * 60_000).toISOString();
 }
@@ -64,9 +117,6 @@ type Marca = {
   sync_lock_em: string;
 };
 
-// Toma o lock da venda. Só um processo consegue; o resto é recusado.
-// Cada estado de origem tem uma condição própria, e não dá para juntar:
-// o UPDATE condicional é o que garante exclusão mútua no Postgres.
 async function travarVenda(
   sb: SupabaseClient,
   vendaId: string,
@@ -81,7 +131,6 @@ async function travarVenda(
   const expirado = lockExpiradoEm(agora.getTime());
 
   if (!jaNoErp) {
-    // 1) Venda nunca enviada ou com erro anterior.
     const { data: livre, error: e1 } = await sb
       .from("vendas")
       .update(marca)
@@ -93,7 +142,6 @@ async function travarVenda(
     if (e1) throw new Error(`Falha ao travar a venda: ${e1.message}`);
     if (livre?.length) return true;
 
-    // 2) Lock antigo, de um processo que morreu no meio do envio.
     const { data: vencido, error: e2 } = await sb
       .from("vendas")
       .update(marca)
@@ -106,7 +154,6 @@ async function travarVenda(
     if (e2) throw new Error(`Falha ao travar a venda: ${e2.message}`);
     if (vencido?.length) return true;
 
-    // 3) Enviando sem data de lock: estado herdado de versão anterior.
     const { data: semData, error: e3 } = await sb
       .from("vendas")
       .update(marca)
@@ -120,10 +167,7 @@ async function travarVenda(
     return Boolean(semData?.length);
   }
 
-  // 4) Venda já existe no Conta Azul e falta o título com rateio.
-  //    Aceita ERRO (falha anterior) e SINCRONIZADO (estado herdado da versão
-  //    que marcava como sincronizada mesmo com o título falhando). Recriar o
-  //    título é seguro: a venda não é reenviada.
+  // Já no ERP: só falta o título. Recriar é seguro, a venda não é reenviada.
   const { data: retomada, error: e4 } = await sb
     .from("vendas")
     .update(marca)
@@ -135,7 +179,6 @@ async function travarVenda(
   if (e4) throw new Error(`Falha ao travar a venda: ${e4.message}`);
   if (retomada?.length) return true;
 
-  // 5) Retomada com lock vencido: processo anterior morreu no meio do título.
   const { data: retomadaVencida, error: e5 } = await sb
     .from("vendas")
     .update(marca)
@@ -164,9 +207,6 @@ async function liberarComErro(
     .eq("id", vendaId);
 }
 
-// Confere no log de envios se o título desta venda já foi criado.
-// Evita duplicar o título quando o reenvio acontece depois de uma resposta
-// perdida (timeout ou 5xx).
 async function tituloJaCriado(
   sb: SupabaseClient,
   vendaId: string,
@@ -192,8 +232,18 @@ export type ResultadoSync = {
   numero?: number;
   rateio?: LinhaRateio[];
   ignorada?: string;
-  aviso?: string;
+  /** Acumulado: nunca sobrescrito, senão um aviso esconde o outro. */
+  avisos?: string[];
   erro?: string;
+};
+
+type ProdutoRateio = {
+  id: string;
+  nome: string;
+  sku: string | null;
+  conta_azul_id: string;
+  conta_azul_categoria_id: string | null;
+  conta_azul_centro_custo_id: string | null;
 };
 
 export async function sincronizarVenda(
@@ -238,7 +288,7 @@ export async function sincronizarVenda(
     }
   }
 
-  // 3. Lock: garante que só um processo mexe nesta venda.
+  // 3. Lock
   if (!(await travarVenda(sb, vendaId, jaNoErp))) {
     return {
       ok: true,
@@ -258,13 +308,13 @@ export async function sincronizarVenda(
     if (errItens) throw new Error(`Falha ao ler itens: ${errItens.message}`);
     if (!itens?.length) throw new Error("Venda sem itens.");
 
-    // 5. Produtos: vínculo com o catálogo E categoria/centro do rateio
+    // 5. Produtos
     const ids = [...new Set(itens.map((i) => i.produto_id))];
 
     const { data: produtosDb, error: errProd } = await sb
       .from("produtos")
       .select(
-        "id, nome, conta_azul_id, conta_azul_categoria_id, conta_azul_centro_custo_id",
+        "id, nome, sku, conta_azul_id, conta_azul_categoria_id, conta_azul_centro_custo_id",
       )
       .in("id", ids);
 
@@ -279,45 +329,98 @@ export async function sincronizarVenda(
       );
     }
 
+    const porId = new Map<string, ProdutoRateio>();
     const produtos: ProdutoMapa = {};
+
     for (const p of produtosDb ?? []) {
-      produtos[p.id] = { conta_azul_id: p.conta_azul_id, nome: String(p.nome) };
+      if (!p.conta_azul_id) continue;
+
+      const linha: ProdutoRateio = {
+        id: String(p.id),
+        nome: String(p.nome),
+        sku: p.sku ?? null,
+        conta_azul_id: String(p.conta_azul_id),
+        conta_azul_categoria_id: p.conta_azul_categoria_id ?? null,
+        conta_azul_centro_custo_id: p.conta_azul_centro_custo_id ?? null,
+      };
+
+      porId.set(linha.id, linha);
+      produtos[linha.id] = {
+        conta_azul_id: linha.conta_azul_id,
+        nome: linha.nome,
+        sku: linha.sku,
+      };
     }
 
     // 6. Configuração obrigatória
-    if (!config.id_conta_financeira) {
+    const idContaFinanceira = config.id_conta_financeira;
+    if (!idContaFinanceira) {
       throw new Error(
         "Defina a conta financeira padrão em conta_azul_config antes de enviar.",
       );
     }
 
-    // 7. Rateio por item (só existe quando o título é criado pela API)
+    // 7. Rateio por item
     const centroPadrao =
       config.id_centro_custo_padrao ?? config.id_centro_custo ?? null;
 
     let rateio: LinhaRateio[] = [];
+    const avisos: string[] = [];
 
     if (config.usar_api_financeira) {
-      const porId = new Map((produtosDb ?? []).map((p) => [p.id, p]));
+      const opcoes = await carregarOpcoes(token);
+
+      const usandoPadrao: string[] = [];
+      const porRegra: string[] = [];
+      const semCentro: string[] = [];
 
       const base = itens.map((i) => {
-        const p = porId.get(i.produto_id);
+        const p = porId.get(String(i.produto_id));
+
+        const r = resolverRateio({
+          sku: p?.sku ?? null,
+          doBanco: {
+            id_categoria: p?.conta_azul_categoria_id ?? null,
+            id_centro_custo: p?.conta_azul_centro_custo_id ?? null,
+          },
+          categorias: opcoes.categorias,
+          centros: opcoes.centros,
+          padrao: {
+            id_categoria: config.id_categoria,
+            id_centro_custo_padrao: centroPadrao,
+          },
+        });
+
+        const nome = p?.nome ?? String(i.produto_id);
+        if (r.origemCategoria === "padrao") usandoPadrao.push(nome);
+        if (r.origem === "regra") porRegra.push(nome);
+        if (!r.id_centro_custo) semCentro.push(nome);
+
         return {
-          nome: String(p?.nome ?? i.produto_id),
+          nome,
           subtotal: Number(i.subtotal) || 0,
-          id_categoria: p?.conta_azul_categoria_id ?? null,
-          id_centro_custo: p?.conta_azul_centro_custo_id ?? null,
+          id_categoria: r.id_categoria,
+          id_centro_custo: r.id_centro_custo,
         };
       });
 
-      // Produto sem categoria própria não impede o envio: cai na padrão.
-      // Mas precisa ficar visível, senão o rateio sai errado em silêncio.
-      const usandoPadrao = base.filter((b) => !b.id_categoria);
       if (usandoPadrao.length > 0) {
-        console.warn(
-          `[conta-azul] venda ${vendaId}: ${usandoPadrao.length} item(ns) sem ` +
-            `categoria própria, usando a padrão ${config.id_categoria ?? "(nenhuma)"}: ` +
-            usandoPadrao.map((b) => b.nome).join(", "),
+        avisos.push(
+          `${usandoPadrao.length} item(ns) sem categoria própria, usando a ` +
+            `padrão ${config.id_categoria ?? "(nenhuma)"}: ` +
+            usandoPadrao.join(", "),
+        );
+      }
+      if (porRegra.length > 0) {
+        avisos.push(
+          `${porRegra.length} item(ns) resolvidos pela regra de SKU: ` +
+            porRegra.join(", "),
+        );
+      }
+      if (semCentro.length > 0 && !centroPadrao) {
+        avisos.push(
+          `${semCentro.length} item(ns) sem centro de custo e sem centro ` +
+            `padrão na config: ${semCentro.join(", ")}`,
         );
       }
 
@@ -336,19 +439,28 @@ export async function sincronizarVenda(
         },
       );
 
-      // Só é falha real quando não existe categoria no produto NEM na config,
-      // ou quando o total é zero/negativo.
       if (resultado.linhas.length === 0) {
         throw new Error(
           `Rateio não gerado para a venda ${vendaId} ` +
             `(total ${arred(Number(venda.valor_total))}). ` +
             `Produtos sem categoria: ${resultado.semCategoria.join(", ") || "nenhum"}. ` +
-            `Defina a categoria em cada produto (aba Rateio de produtos) ou uma ` +
+            `Defina a categoria em cada produto (aba Rateio de produtos), ` +
+            `adicione o SKU em REGRAS no mapeamento.ts, ou defina uma ` +
             `categoria padrão em conta_azul_config.`,
         );
       }
 
       rateio = resultado.linhas;
+
+      if (
+        (Number(venda.desconto ?? 0) > 0 && !config.id_categoria_desconto) ||
+        (Number(venda.frete ?? 0) > 0 && !config.id_categoria_frete)
+      ) {
+        avisos.push(
+          "Desconto e/ou frete sem id_categoria_desconto / id_categoria_frete " +
+            "em conta_azul_config: o ajuste entrou na categoria padrão.",
+        );
+      }
     }
 
     const idCliente = await garantirClienteId(token, String(venda.cliente));
@@ -366,12 +478,10 @@ export async function sincronizarVenda(
         produtos,
         idClienteContaAzul: idCliente,
         numero,
-        // A venda só gera título próprio quando a API financeira NÃO está
-        // ativa. Com ela ativa, o título nasce em criarContaAReceber(rateio).
         gerarTituloPelaVenda: !config.usar_api_financeira,
         config: {
           id_categoria: config.id_categoria,
-          id_conta_financeira: config.id_conta_financeira,
+          id_conta_financeira: idContaFinanceira,
           id_centro_custo: centroPadrao,
         },
       });
@@ -397,22 +507,16 @@ export async function sincronizarVenda(
 
       idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
       if (!idVendaCa) {
-        // Sem id não há como rastrear. Marcar como sincronizada esconderia a
-        // venda de todas as contagens; reenviar duplicaria no ERP. Aborta.
         throw new Error(
           "Conta Azul aceitou a venda mas não devolveu o id. " +
             "Confira no ERP antes de reenviar — um novo POST pode duplicar.",
         );
       }
 
-      // Quando o ERP numera (numero omitido = 0), aproveita o número devolvido
-      // para o vínculo local não ficar sem lastro na próxima venda.
       const numeroDevolvido =
         Number((r.dados as { numero?: number } | undefined)?.numero ?? 0) || 0;
       if (numeroDevolvido > 0) numero = numeroDevolvido;
 
-      // Grava o vínculo AGORA. Se o título falhar depois, o próximo envio
-      // reconhece que a venda já existe e não cria outra.
       await sb
         .from("vendas")
         .update({
@@ -425,8 +529,6 @@ export async function sincronizarVenda(
     }
 
     // 9. Título financeiro com rateio
-    let aviso: string | undefined;
-
     if (config.usar_api_financeira && rateio.length > 0) {
       const fin = await criarContaAReceber({
         token,
@@ -437,9 +539,11 @@ export async function sincronizarVenda(
         observacao: venda.observacao,
         formaPagamento: String(venda.forma_pagamento),
         idCliente,
-        idContaFinanceira: config.id_conta_financeira,
+        idContaFinanceira,
         rateio,
         parcelas: Number(venda.parcelas ?? 1),
+        // Faz a categoria sem centro herdar o padrão em vez de falhar no ERP.
+        idCentroFallback: centroPadrao,
       });
 
       await sb.from("conta_azul_envios").insert({
@@ -453,8 +557,6 @@ export async function sincronizarVenda(
       });
 
       if (!fin.ok) {
-        // A venda já está no ERP e o vínculo já foi gravado. Lança para que o
-        // estado fique ERRO — o próximo clique recria só o título.
         throw new Error(
           `Venda nº ${numero} criada no Conta Azul, mas o título com rateio ` +
             `falhou (${fin.status}): ${fin.erro}. ` +
@@ -463,8 +565,9 @@ export async function sincronizarVenda(
         );
       }
     } else if (config.usar_api_financeira) {
-      aviso =
-        "Nenhuma linha de rateio foi gerada; o título não foi criado pela API.";
+      avisos.push(
+        "Nenhuma linha de rateio foi gerada; o título não foi criado pela API.",
+      );
     }
 
     // 10. Estado final
@@ -486,10 +589,9 @@ export async function sincronizarVenda(
       contaAzulId: idVendaCa ?? undefined,
       rateio,
       numero,
-      aviso,
+      avisos: avisos.length > 0 ? avisos : undefined,
     };
   } catch (e: unknown) {
-    // Libera o lock sempre, senão a venda fica presa em ENVIANDO.
     await liberarComErro(sb, vendaId, mensagemDeErro(e));
     throw e;
   }
