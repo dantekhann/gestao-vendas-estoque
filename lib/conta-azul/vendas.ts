@@ -23,7 +23,6 @@ export const LOCK_MINUTOS = 15;
 /* ------------------------------------------------------------------ */
 /* Opções do ERP                                                      */
 /* ------------------------------------------------------------------ */
-
 const CAMINHO_CATEGORIAS = "/v1/financeiro/categorias";
 const CAMINHO_CENTROS = "/v1/financeiro/centros-de-custo";
 
@@ -35,7 +34,6 @@ let cacheOpcoes: (OpcoesERP & { em: number }) | null = null;
 /**
  * Mesmos parâmetros usados em app/api/conta-azul/produtos-rateio/route.ts:
  * o caListar recebe as queries dentro de `params`.
- * Antes ia { pagina, tamanho_pagina } e a listagem não filtrava nada.
  */
 async function carregarOpcoes(token: string): Promise<OpcoesERP> {
   if (cacheOpcoes && Date.now() - cacheOpcoes.em < TTL_OPCOES_MS) {
@@ -69,11 +67,22 @@ async function carregarOpcoes(token: string): Promise<OpcoesERP> {
     categorias: cat.itens,
     centros: ctr.ok ? ctr.itens : [],
   };
-
   cacheOpcoes = { ...opcoes, em: Date.now() };
   return opcoes;
 }
 
+/**
+ * Próximo número de venda.
+ *
+ * O campo `numero` é OBRIGATÓRIO no Conta Azul — não dá para omitir e
+ * esperar que o ERP numere (responde 400 "O campo 'numero' é obrigatório").
+ *
+ * 1) Tenta o endpoint próprio do ERP.
+ * 2) Se ele falhar ou devolver algo que não vira número, usa o último número
+ *    local + 1. Esse palpite pode colidir com um lançamento feito direto no
+ *    Conta Azul — e é aí que entra o retry do passo 8, que reenvia com o
+ *    número que o próprio erro informa.
+ */
 async function proximoNumero(
   token: string,
   sb: SupabaseClient,
@@ -81,15 +90,23 @@ async function proximoNumero(
   const r = await caFetch<ProximoNumeroCA>(token, "/v1/venda/proximo-numero");
 
   if (r.ok) {
+    const d = (r.dados ?? {}) as Record<string, unknown>;
     const bruto =
-      r.dados?.numero ??
-      r.dados?.proximo_numero ??
-      r.dados?.proximoNumero ??
-      null;
-
-    if (typeof bruto === "number" && Number.isFinite(bruto) && bruto > 0) {
-      return Math.trunc(bruto);
-    }
+      d.numero ?? d.proximo_numero ?? d.proximoNumero ?? d.proximo ?? null;
+    // A API pode devolver string ("6462") ou algo como "nº 6462".
+    const n =
+      typeof bruto === "string"
+        ? Number(bruto.replace(/\D/g, ""))
+        : Number(bruto);
+    if (Number.isFinite(n) && n > 0) return Math.trunc(n);
+    console.warn(
+      `[conta-azul] proximo-numero respondeu sem número utilizável: ` +
+        `${JSON.stringify(r.dados)}`,
+    );
+  } else {
+    console.warn(
+      `[conta-azul] proximo-numero falhou (${r.status}): ${r.erro}`,
+    );
   }
 
   const { data } = await sb
@@ -101,9 +118,20 @@ async function proximoNumero(
     .maybeSingle();
 
   const ultimo = Number(data?.conta_azul_numero ?? 0) || 0;
+  // 1 é um palpite. Se o ERP recusar, o retry do passo 8 corrige.
+  return ultimo > 0 ? ultimo + 1 : 1;
+}
 
-  // 0 = sem lastro: o chamador omite o campo e o ERP numera.
-  return ultimo > 0 ? ultimo + 1 : 0;
+// "O número da venda informado já foi utilizado em outra venda.
+//  O nº 6462 é o próximo disponível"  →  6462
+const PROXIMO_NO_ERRO =
+  /n[ºo°]\s*(\d{3,})\s*[ée]\s*o\s*pr[óo]ximo\s+dispon[íi]vel/i;
+
+function numeroSugeridoNoErro(erro: string | null | undefined): number | null {
+  const m = String(erro ?? "").match(PROXIMO_NO_ERRO);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 export function lockExpiradoEm(agora = Date.now()): string {
@@ -137,7 +165,6 @@ async function travarVenda(
       .is("conta_azul_id", null)
       .or("sync_status.is.null,sync_status.eq.ERRO")
       .select("id");
-
     if (e1) throw new Error(`Falha ao travar a venda: ${e1.message}`);
     if (livre?.length) return true;
 
@@ -149,7 +176,6 @@ async function travarVenda(
       .eq("sync_status", "ENVIANDO")
       .lt("sync_lock_em", expirado)
       .select("id");
-
     if (e2) throw new Error(`Falha ao travar a venda: ${e2.message}`);
     if (vencido?.length) return true;
 
@@ -161,7 +187,6 @@ async function travarVenda(
       .eq("sync_status", "ENVIANDO")
       .is("sync_lock_em", null)
       .select("id");
-
     if (e3) throw new Error(`Falha ao travar a venda: ${e3.message}`);
     return Boolean(semData?.length);
   }
@@ -174,7 +199,6 @@ async function travarVenda(
     .not("conta_azul_id", "is", null)
     .in("sync_status", ["ERRO", "SINCRONIZADO"])
     .select("id");
-
   if (e4) throw new Error(`Falha ao travar a venda: ${e4.message}`);
   if (retomada?.length) return true;
 
@@ -186,7 +210,6 @@ async function travarVenda(
     .eq("sync_status", "ENVIANDO")
     .lt("sync_lock_em", expirado)
     .select("id");
-
   if (e5) throw new Error(`Falha ao travar a venda: ${e5.message}`);
   return Boolean(retomadaVencida?.length);
 }
@@ -217,7 +240,6 @@ async function tituloJaCriado(
     .eq("operacao", "FINANCEIRO")
     .eq("status", "OK")
     .limit(1);
-
   if (error) {
     throw new Error(`Falha ao conferir envios anteriores: ${error.message}`);
   }
@@ -330,10 +352,8 @@ export async function sincronizarVenda(
 
     const porId = new Map<string, ProdutoRateio>();
     const produtos: ProdutoMapa = {};
-
     for (const p of produtosDb ?? []) {
       if (!p.conta_azul_id) continue;
-
       const linha: ProdutoRateio = {
         id: String(p.id),
         nome: String(p.nome),
@@ -342,7 +362,6 @@ export async function sincronizarVenda(
         conta_azul_categoria_id: p.conta_azul_categoria_id ?? null,
         conta_azul_centro_custo_id: p.conta_azul_centro_custo_id ?? null,
       };
-
       porId.set(linha.id, linha);
       produtos[linha.id] = {
         conta_azul_id: linha.conta_azul_id,
@@ -375,7 +394,6 @@ export async function sincronizarVenda(
 
       const base = itens.map((i) => {
         const p = porId.get(String(i.produto_id));
-
         const r = resolverRateio({
           sku: p?.sku ?? null,
           doBanco: {
@@ -389,12 +407,10 @@ export async function sincronizarVenda(
             id_centro_custo_padrao: centroPadrao,
           },
         });
-
         const nome = p?.nome ?? String(i.produto_id);
         if (r.origem === "padrao") usandoPadrao.push(nome);
         if (r.origem === "regra") porRegra.push(nome);
         if (!r.id_centro_custo) semCentro.push(nome);
-
         return {
           nome,
           subtotal: Number(i.subtotal) || 0,
@@ -469,26 +485,47 @@ export async function sincronizarVenda(
 
     // 8. Cria a venda no ERP, se ainda não existir.
     if (!jaNoErp) {
+      // `numero` é obrigatório no Conta Azul. Pede o próximo e, se o ERP
+      // recusar por número já utilizado, tenta UMA vez com o número que o
+      // próprio erro informa ("O nº 6462 é o próximo disponível").
       numero = await proximoNumero(token, sb);
 
-      const payload = montarPayloadVenda({
-        venda,
-        itens,
-        produtos,
-        idClienteContaAzul: idCliente,
-        numero,
-        gerarTituloPelaVenda: !config.usar_api_financeira,
-        config: {
-          id_categoria: config.id_categoria,
-          id_conta_financeira: idContaFinanceira,
-          id_centro_custo: centroPadrao,
-        },
-      });
+      const montarPayload = (num: number) =>
+        montarPayloadVenda({
+          venda,
+          itens,
+          produtos,
+          idClienteContaAzul: idCliente,
+          numero: num,
+          gerarTituloPelaVenda: !config.usar_api_financeira,
+          config: {
+            id_categoria: config.id_categoria,
+            id_conta_financeira: idContaFinanceira,
+            id_centro_custo: centroPadrao,
+          },
+        });
 
-      const r = await caFetch<VendaCA>(token, "/v1/venda", {
+      let payload = montarPayload(numero);
+      let r = await caFetch<VendaCA>(token, "/v1/venda", {
         method: "POST",
         body: JSON.stringify(payload),
       });
+
+      if (!r.ok && r.status === 400) {
+        const sugerido = numeroSugeridoNoErro(r.erro);
+        if (sugerido && sugerido !== numero) {
+          console.warn(
+            `[conta-azul] venda ${vendaId}: número ${numero} recusado; ` +
+              `tentando o próximo informado pelo ERP (${sugerido}).`,
+          );
+          numero = sugerido;
+          payload = montarPayload(numero);
+          r = await caFetch<VendaCA>(token, "/v1/venda", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+        }
+      }
 
       await sb.from("conta_azul_envios").insert({
         venda_id: vendaId,
@@ -512,6 +549,7 @@ export async function sincronizarVenda(
         );
       }
 
+      // Número real atribuído pelo ERP: é o que fica no vínculo local.
       const numeroDevolvido =
         Number((r.dados as { numero?: number } | undefined)?.numero ?? 0) || 0;
       if (numeroDevolvido > 0) numero = numeroDevolvido;
