@@ -18,9 +18,64 @@ export type ResultadoRateio = {
   semCategoria: string[];
 };
 
+type GrupoRateio = {
+  categoria: string;
+  centro?: string;
+  centavos: number;
+};
+
+const emCentavos = (v: number): number => Math.round(Number(v) * 100);
+
+// Índice do grupo de maior valor agregado. Empate: o primeiro.
+// É aqui que frete e desconto são decididos.
+function indiceMaior(grupos: GrupoRateio[]): number {
+  let idx = 0;
+  for (let i = 1; i < grupos.length; i += 1) {
+    if (grupos[i].centavos > grupos[idx].centavos) idx = i;
+  }
+  return idx;
+}
+
+// Distribui o alvo na proporção das bases, com o resíduo na última linha.
+// Usado só quando a regra do maior grupo produziria valor negativo.
+function proporcional(grupos: GrupoRateio[], alvo: number): number[] {
+  const baseTotal = grupos.reduce((s, g) => s + g.centavos, 0);
+
+  if (baseTotal <= 0) return grupos.map((_, i) => (i === 0 ? alvo : 0));
+
+  let acumulado = 0;
+  return grupos.map((g, i) => {
+    const valor =
+      i === grupos.length - 1
+        ? alvo - acumulado
+        : Math.round((alvo * g.centavos) / baseTotal);
+    acumulado += valor;
+    return valor;
+  });
+}
+
+// Valores em centavos por grupo, somando exatamente o alvo.
+function distribuir(grupos: GrupoRateio[], alvo: number): number[] {
+  const baseTotal = grupos.reduce((s, g) => s + g.centavos, 0);
+
+  // Sem base confiável: concentra no primeiro para o rateio fechar.
+  if (baseTotal <= 0) return grupos.map((_, i) => (i === 0 ? alvo : 0));
+
+  // Cada grupo recebe o próprio subtotal. A diferença entre o total do
+  // título e a soma dos itens — frete positivo, desconto negativo — vai
+  // inteira para o grupo de maior valor agregado.
+  const valores = grupos.map((g) => g.centavos);
+  valores[indiceMaior(grupos)] += alvo - baseTotal;
+
+  // Desconto maior que o maior grupo geraria linha negativa, e a API
+  // recusa o lançamento inteiro. Nesse caso volta a ser proporcional.
+  if (valores.some((v) => v < 0)) return proporcional(grupos, alvo);
+
+  return valores;
+}
+
 // Monta o rateio por item, agrupado por categoria + centro de custo.
-// O total fecha exatamente no valor informado: a diferença de arredondamento
-// cai na última linha, em centavos.
+// O total fecha exatamente em valorTotal.
 export function montarRateio(
   itens: ItemBase[],
   valorTotal: number,
@@ -35,78 +90,44 @@ export function montarRateio(
     return {
       categoria: categoria ?? "",
       centro: i.id_centro_custo ?? padrao.id_centro_custo ?? undefined,
-      // Subtotal negativo (devolução, linha de desconto) não pode servir de
-      // base: ele inverteria a proporção e o total deixaria de fechar.
-      base: Math.max(0, Number(i.subtotal) || 0),
+      // Subtotal negativo (devolução) não serve de base.
+      centavos: emCentavos(Math.max(0, Number(i.subtotal) || 0)),
     };
   });
 
   if (semCategoria.length > 0) return { linhas: [], semCategoria };
   if (resolvidos.length === 0) return { linhas: [], semCategoria };
 
-  // Nada a ratear: título zerado ou negativo.
-  if (Number(valorTotal) <= 0) return { linhas: [], semCategoria };
+  const alvo = emCentavos(valorTotal);
+  if (alvo <= 0) return { linhas: [], semCategoria };
 
-  const grupos = new Map<
-    string,
-    { categoria: string; centro?: string; base: number }
-  >();
+  // Agrupa por categoria + centro de custo, somando os subtotais.
+  const mapa = new Map<string, GrupoRateio>();
 
   for (const r of resolvidos) {
     const chave = `${r.categoria}|${r.centro ?? ""}`;
-    const atual = grupos.get(chave);
-    if (atual) atual.base += r.base;
+    const atual = mapa.get(chave);
+
+    if (atual) atual.centavos += r.centavos;
     else
-      grupos.set(chave, {
+      mapa.set(chave, {
         categoria: r.categoria,
         centro: r.centro,
-        base: r.base,
+        centavos: r.centavos,
       });
   }
 
-  // Grupo cuja base ficou zero não recebe nada, mas continua no mapa para
-  // preservar a categoria caso seja o único.
-  const lista = [...grupos.values()];
-  const baseTotal = lista.reduce((s, g) => s + g.base, 0);
-  const centavosTotal = Math.round(Number(valorTotal) * 100);
+  const grupos = [...mapa.values()];
+  const valores = distribuir(grupos, alvo);
 
-  // Sem base confiável: concentra tudo na primeira linha para o rateio fechar.
-  if (baseTotal <= 0) {
-    const primeira = lista[0];
-    return {
-      linhas: [
-        {
-          id_categoria: primeira.categoria,
-          ...(primeira.centro ? { id_centro_custo: primeira.centro } : {}),
-          valor: arred(valorTotal),
-        },
-      ],
-      semCategoria,
-    };
-  }
-
-  const comBase = lista.filter((g) => g.base > 0);
-  const centavosTotalComBase = centavosTotal;
-  let acumulado = 0;
-
-  const linhas = comBase
-    .map((g, idx) => {
-      const centavos =
-        idx === comBase.length - 1
-          ? centavosTotalComBase - acumulado
-          : Math.round((centavosTotalComBase * g.base) / baseTotal);
-
-      acumulado += centavos;
-
-      return {
-        id_categoria: g.categoria,
-        ...(g.centro ? { id_centro_custo: g.centro } : {}),
-        valor: centavos / 100,
-      };
-    })
-    // Só remove zeros de linhas que não são a última: a última carrega o
-    // resíduo e precisa sobreviver para o total fechar.
-    .filter((l, idx, arr) => l.valor !== 0 || idx === arr.length - 1);
+  const linhas: LinhaRateio[] = grupos
+    .map((g, i) => ({
+      id_categoria: g.categoria,
+      ...(g.centro ? { id_centro_custo: g.centro } : {}),
+      valor: arred(valores[i] / 100),
+    }))
+    // Linha de R$ 0,00 é recusada pela validação e não representa nada.
+    .filter((l) => l.valor > 0);
 
   return { linhas, semCategoria };
 }
@@ -120,24 +141,22 @@ export function ratearParaValor(
 ): LinhaRateio[] {
   if (linhas.length === 0) return [];
 
-  const centavosTotal = Math.round(Number(valor) * 100);
-  const bases = linhas.map((l) => Math.max(0, Math.round(l.valor * 100)));
-  const baseTotal = bases.reduce((s, b) => s + b, 0);
+  const alvo = emCentavos(valor);
+  if (alvo <= 0) return [];
 
-  if (baseTotal <= 0) return [];
+  const grupos: GrupoRateio[] = linhas.map((l) => ({
+    categoria: l.id_categoria,
+    centro: l.id_centro_custo,
+    centavos: emCentavos(l.valor),
+  }));
 
-  let acumulado = 0;
+  const valores = proporcional(grupos, alvo);
 
-  return linhas
-    .map((l, idx) => {
-      const centavos =
-        idx === linhas.length - 1
-          ? centavosTotal - acumulado
-          : Math.round((centavosTotal * bases[idx]) / baseTotal);
-
-      acumulado += centavos;
-
-      return { ...l, valor: centavos / 100 };
-    })
-    .filter((l, idx, arr) => l.valor !== 0 || idx === arr.length - 1);
+  return grupos
+    .map((g, i) => ({
+      id_categoria: g.categoria,
+      ...(g.centro ? { id_centro_custo: g.centro } : {}),
+      valor: arred(valores[i] / 100),
+    }))
+    .filter((l) => l.valor > 0);
 }
