@@ -391,7 +391,7 @@ export async function sincronizarVenda(
         });
 
         const nome = p?.nome ?? String(i.produto_id);
-        if (r.origemCategoria === "padrao") usandoPadrao.push(nome);
+        if (r.origem === "padrao") usandoPadrao.push(nome);
         if (r.origem === "regra") porRegra.push(nome);
         if (!r.id_centro_custo) semCentro.push(nome);
 
