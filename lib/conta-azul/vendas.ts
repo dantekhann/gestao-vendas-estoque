@@ -78,7 +78,7 @@ async function carregarOpcoes(token: string): Promise<OpcoesERP> {
  * esperar que o ERP numere (responde 400 "O campo 'numero' é obrigatório").
  *
  * 1) Tenta o endpoint próprio do ERP.
- * 2) Se ele falhar ou devolver algo que não vira número, usa o último número
+ * 2) Se falhar ou devolver algo que não vira número, usa o último número
  *    local + 1. Esse palpite pode colidir com um lançamento feito direto no
  *    Conta Azul — e é aí que entra o retry do passo 8, que reenvia com o
  *    número que o próprio erro informa.
@@ -132,6 +132,72 @@ function numeroSugeridoNoErro(erro: string | null | undefined): number | null {
   if (!m) return null;
   const n = Number(m[1]);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Condição de pagamento                                              */
+/* ------------------------------------------------------------------ */
+type ParcelaCA = {
+  data_vencimento?: string;
+  valor?: number;
+  descricao?: string;
+  numero?: number;
+};
+
+type CondicaoPagamentoCA = {
+  opcao_condicao_pagamento?: string;
+  parcelas?: ParcelaCA[];
+  tipo_pagamento?: string;
+  id_conta_financeira?: string;
+  [k: string]: unknown;
+};
+
+/**
+ * O Conta Azul exige `condicao_pagamento.opcao_condicao_pagamento`, e ele só
+ * aceita três formatos (doc oficial do POST /v1/venda):
+ *   1) "À vista"
+ *   2) dias de vencimento: "30", "30,60", "15,30,45"
+ *   3) quantidade de parcelas: "1x", "3x", "12x"
+ *
+ * O ramo do montarPayloadVenda usado quando o título é criado pela API
+ * (gerarTituloPelaVenda = false) monta a condição sem esse campo, e o ERP
+ * responde 400 "O campo 'opcao_condicao_pagamento' da condição de pagamento
+ * é obrigatório." Esta função completa o payload antes do envio.
+ */
+function completarCondicaoPagamento(
+  payload: Record<string, unknown>,
+  total: number,
+  dataVenda: string,
+): string[] {
+  const avisos: string[] = [];
+  let cp = payload.condicao_pagamento as CondicaoPagamentoCA | undefined;
+
+  if (!cp || typeof cp !== "object") {
+    cp = {};
+    payload.condicao_pagamento = cp;
+    avisos.push(
+      "condicao_pagamento ausente no payload: montada mínima (À vista).",
+    );
+  }
+
+  if (!Array.isArray(cp.parcelas) || cp.parcelas.length === 0) {
+    cp.parcelas = [
+      { data_vencimento: dataVenda, valor: total, descricao: "Parcela 1" },
+    ];
+    avisos.push("condicao_pagamento sem parcelas: gerada uma parcela única.");
+  }
+
+  const opcao = cp.opcao_condicao_pagamento;
+  if (typeof opcao !== "string" || opcao.trim() === "") {
+    const n = cp.parcelas.length;
+    cp.opcao_condicao_pagamento = n <= 1 ? "À vista" : `${n}x`;
+    avisos.push(
+      `opcao_condicao_pagamento ausente: definida como ` +
+        `"${cp.opcao_condicao_pagamento}".`,
+    );
+  }
+
+  return avisos;
 }
 
 export function lockExpiradoEm(agora = Date.now()): string {
@@ -490,8 +556,8 @@ export async function sincronizarVenda(
       // próprio erro informa ("O nº 6462 é o próximo disponível").
       numero = await proximoNumero(token, sb);
 
-      const montarPayload = (num: number) =>
-        montarPayloadVenda({
+      const montarPayload = (num: number): Record<string, unknown> => {
+        const payload = montarPayloadVenda({
           venda,
           itens,
           produtos,
@@ -503,7 +569,20 @@ export async function sincronizarVenda(
             id_conta_financeira: idContaFinanceira,
             id_centro_custo: centroPadrao,
           },
-        });
+        }) as Record<string, unknown>;
+
+        // Completa condicao_pagamento.opcao_condicao_pagamento, obrigatório
+        // no ERP e ausente no ramo gerarTituloPelaVenda = false.
+        for (const aviso of completarCondicaoPagamento(
+          payload,
+          arred(Number(venda.valor_total)),
+          dataISO(venda.created_at ?? new Date()),
+        )) {
+          if (!avisos.includes(aviso)) avisos.push(aviso);
+        }
+
+        return payload;
+      };
 
       let payload = montarPayload(numero);
       let r = await caFetch<VendaCA>(token, "/v1/venda", {
