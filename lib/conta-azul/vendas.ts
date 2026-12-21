@@ -8,7 +8,6 @@ import {
   montarPayloadVenda,
   dataISO,
   arred,
-  resolucaoParaLog,
   resolverRateio,
   type OpcaoCA,
   type ProdutoMapa,
