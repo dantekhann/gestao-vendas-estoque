@@ -69,6 +69,11 @@ export function montarPayloadVenda(params: {
   produtos: ProdutoMapa;
   idClienteContaAzul: string;
   numero: number;
+  /**
+   * Quando a API financeira cria o título com rateio, a venda NÃO pode mandar
+   * condicao_pagamento: o Conta Azul geraria um segundo título do mesmo valor.
+   */
+  gerarTituloPelaVenda?: boolean;
   config: {
     id_categoria?: string | null;
     id_conta_financeira: string;
@@ -76,6 +81,9 @@ export function montarPayloadVenda(params: {
   };
 }) {
   const { venda, itens, produtos, idClienteContaAzul, numero, config } = params;
+
+  // Default true preserva o comportamento antigo em qualquer outro chamador.
+  const gerarTituloPelaVenda = params.gerarTituloPelaVenda ?? true;
 
   const dataVenda = dataISO(venda.created_at ?? new Date());
 
@@ -104,7 +112,9 @@ export function montarPayloadVenda(params: {
 
   return {
     id_cliente: idClienteContaAzul,
-    numero,
+    // Sem lastro confiável (0), omite e deixa o ERP numerar:
+    // mandar um número inventado resulta em 422 de número já utilizado.
+    ...(numero > 0 ? { numero } : {}),
     situacao: "APROVADO" as const,
     data_venda: dataVenda,
     ...(config.id_categoria ? { id_categoria: config.id_categoria } : {}),
@@ -128,17 +138,28 @@ export function montarPayloadVenda(params: {
           },
         }
       : {}),
-    condicao_pagamento: {
-      ...(tipoPagamento ? { tipo_pagamento: tipoPagamento } : {}),
-      id_conta_financeira: config.id_conta_financeira,
-      opcao_condicao_pagamento:
-        quantidadeParcelas > 1 ? `${quantidadeParcelas}x` : "À vista",
-      parcelas: Array.from({ length: quantidadeParcelas }, (_, idx) => ({
-        data_vencimento: somarMeses(dataVenda, idx),
-        valor: valorParcela(Number(venda.valor_total), quantidadeParcelas, idx),
-        descricao: `Parcela ${idx + 1}`,
-      })),
-    },
+    // Sem a API financeira, o condicao_pagamento é quem gera o título na venda.
+    // Com a API financeira, o título nasce de criarContaAReceber(rateio) — e
+    // mandar os dois aqui produz dois títulos de mesmo valor.
+    ...(gerarTituloPelaVenda
+      ? {
+          condicao_pagamento: {
+            ...(tipoPagamento ? { tipo_pagamento: tipoPagamento } : {}),
+            id_conta_financeira: config.id_conta_financeira,
+            opcao_condicao_pagamento:
+              quantidadeParcelas > 1 ? `${quantidadeParcelas}x` : "À vista",
+            parcelas: Array.from({ length: quantidadeParcelas }, (_, idx) => ({
+              data_vencimento: somarMeses(dataVenda, idx),
+              valor: valorParcela(
+                Number(venda.valor_total),
+                quantidadeParcelas,
+                idx,
+              ),
+              descricao: `Parcela ${idx + 1}`,
+            })),
+          },
+        }
+      : {}),
   };
 }
 

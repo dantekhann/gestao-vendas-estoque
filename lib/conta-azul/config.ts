@@ -2,6 +2,8 @@ import { supabaseAdmin } from "./infra";
 
 export type ConfigCA = {
   id_categoria: string | null;
+  id_categoria_desconto: string | null;
+  id_categoria_frete: string | null;
   id_conta_financeira: string | null;
   id_centro_custo: string | null;
   id_centro_custo_padrao: string | null;
@@ -26,7 +28,7 @@ export async function lerConfig(): Promise<ConfigCA> {
   const { data, error } = await supabaseAdmin()
     .from("conta_azul_config")
     .select(
-      "id_categoria, id_conta_financeira, id_centro_custo, id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, refresh_token",
+      "id_categoria, id_categoria_desconto, id_categoria_frete, id_conta_financeira, id_centro_custo, id_centro_custo_padrao, id_cliente_padrao, usar_api_financeira, refresh_token",
     )
     .eq("id", 1)
     .maybeSingle();
@@ -35,6 +37,8 @@ export async function lerConfig(): Promise<ConfigCA> {
 
   return {
     id_categoria: data?.id_categoria ?? null,
+    id_categoria_desconto: data?.id_categoria_desconto ?? null,
+    id_categoria_frete: data?.id_categoria_frete ?? null,
     id_conta_financeira: data?.id_conta_financeira ?? null,
     id_centro_custo: data?.id_centro_custo ?? null,
     id_centro_custo_padrao: data?.id_centro_custo_padrao ?? null,
@@ -51,6 +55,10 @@ export async function salvarConfig(patch: Partial<ConfigCA>) {
 
   if (patch.id_categoria !== undefined)
     campos.id_categoria = idOuNulo(patch.id_categoria);
+  if (patch.id_categoria_desconto !== undefined)
+    campos.id_categoria_desconto = idOuNulo(patch.id_categoria_desconto);
+  if (patch.id_categoria_frete !== undefined)
+    campos.id_categoria_frete = idOuNulo(patch.id_categoria_frete);
   if (patch.id_conta_financeira !== undefined)
     campos.id_conta_financeira = idOuNulo(patch.id_conta_financeira);
   if (patch.id_centro_custo !== undefined)

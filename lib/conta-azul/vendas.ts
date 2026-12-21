@@ -32,7 +32,7 @@ async function proximoNumero(
       r.dados?.proximoNumero ??
       null;
 
-    if (typeof bruto === "number" && Number.isFinite(bruto)) {
+    if (typeof bruto === "number" && Number.isFinite(bruto) && bruto > 0) {
       return Math.trunc(bruto);
     }
   }
@@ -46,7 +46,11 @@ async function proximoNumero(
     .limit(1)
     .maybeSingle();
 
-  return Number(data?.conta_azul_numero ?? 0) + 1;
+  const ultimo = Number(data?.conta_azul_numero ?? 0) || 0;
+
+  // 0 = sem lastro. O chamador omite o campo e o ERP numera.
+  // Antes devolvia 1, o que colidia com qualquer venda existente no ERP.
+  return ultimo > 0 ? ultimo + 1 : 0;
 }
 
 // Data ISO a partir da qual o lock deixa de valer.
@@ -178,7 +182,6 @@ async function tituloJaCriado(
   if (error) {
     throw new Error(`Falha ao conferir envios anteriores: ${error.message}`);
   }
-
   return Boolean(data?.length);
 }
 
@@ -225,7 +228,6 @@ export async function sincronizarVenda(
         ignorada: "Já sincronizada.",
       };
     }
-
     if (await tituloJaCriado(sb, vendaId)) {
       return {
         ok: true,
@@ -269,7 +271,6 @@ export async function sincronizarVenda(
     if (errProd) throw new Error(`Falha ao ler produtos: ${errProd.message}`);
 
     const semMapa = (produtosDb ?? []).filter((p) => !p.conta_azul_id);
-
     if (semMapa.length > 0) {
       throw new Error(
         `Produtos sem vínculo com o Conta Azul: ${semMapa
@@ -292,7 +293,7 @@ export async function sincronizarVenda(
 
     // 7. Rateio por item (só existe quando o título é criado pela API)
     const centroPadrao =
-      config.id_centro_custo_padrao ?? config.id_centro_custo;
+      config.id_centro_custo_padrao ?? config.id_centro_custo ?? null;
 
     let rateio: LinhaRateio[] = [];
 
@@ -309,15 +310,41 @@ export async function sincronizarVenda(
         };
       });
 
-      const resultado = montarRateio(base, Number(venda.valor_total), {
-        id_categoria: config.id_categoria,
-        id_centro_custo: centroPadrao,
-      });
+      // Produto sem categoria própria não impede o envio: cai na padrão.
+      // Mas precisa ficar visível, senão o rateio sai errado em silêncio.
+      const usandoPadrao = base.filter((b) => !b.id_categoria);
+      if (usandoPadrao.length > 0) {
+        console.warn(
+          `[conta-azul] venda ${vendaId}: ${usandoPadrao.length} item(ns) sem ` +
+            `categoria própria, usando a padrão ${config.id_categoria ?? "(nenhuma)"}: ` +
+            usandoPadrao.map((b) => b.nome).join(", "),
+        );
+      }
 
-      if (resultado.semCategoria.length > 0) {
+      const resultado = montarRateio(
+        base,
+        Number(venda.valor_total),
+        {
+          id_categoria: config.id_categoria,
+          id_centro_custo: centroPadrao,
+          id_categoria_desconto: config.id_categoria_desconto,
+          id_categoria_frete: config.id_categoria_frete,
+        },
+        {
+          desconto: Number(venda.desconto ?? 0) || 0,
+          frete: Number(venda.frete ?? 0) || 0,
+        },
+      );
+
+      // Só é falha real quando não existe categoria no produto NEM na config,
+      // ou quando o total é zero/negativo.
+      if (resultado.linhas.length === 0) {
         throw new Error(
-          `Produtos sem categoria de rateio: ${resultado.semCategoria.join(", ")}. ` +
-            `Defina a categoria em cada produto (aba Rateio de produtos) ou uma categoria padrão.`,
+          `Rateio não gerado para a venda ${vendaId} ` +
+            `(total ${arred(Number(venda.valor_total))}). ` +
+            `Produtos sem categoria: ${resultado.semCategoria.join(", ") || "nenhum"}. ` +
+            `Defina a categoria em cada produto (aba Rateio de produtos) ou uma ` +
+            `categoria padrão em conta_azul_config.`,
         );
       }
 
@@ -339,6 +366,9 @@ export async function sincronizarVenda(
         produtos,
         idClienteContaAzul: idCliente,
         numero,
+        // A venda só gera título próprio quando a API financeira NÃO está
+        // ativa. Com ela ativa, o título nasce em criarContaAReceber(rateio).
+        gerarTituloPelaVenda: !config.usar_api_financeira,
         config: {
           id_categoria: config.id_categoria,
           id_conta_financeira: config.id_conta_financeira,
@@ -366,7 +396,6 @@ export async function sincronizarVenda(
       }
 
       idVendaCa = r.dados?.id ?? r.dados?.id_venda ?? null;
-
       if (!idVendaCa) {
         // Sem id não há como rastrear. Marcar como sincronizada esconderia a
         // venda de todas as contagens; reenviar duplicaria no ERP. Aborta.
@@ -376,13 +405,19 @@ export async function sincronizarVenda(
         );
       }
 
+      // Quando o ERP numera (numero omitido = 0), aproveita o número devolvido
+      // para o vínculo local não ficar sem lastro na próxima venda.
+      const numeroDevolvido =
+        Number((r.dados as { numero?: number } | undefined)?.numero ?? 0) || 0;
+      if (numeroDevolvido > 0) numero = numeroDevolvido;
+
       // Grava o vínculo AGORA. Se o título falhar depois, o próximo envio
       // reconhece que a venda já existe e não cria outra.
       await sb
         .from("vendas")
         .update({
           conta_azul_id: idVendaCa,
-          conta_azul_numero: numero,
+          conta_azul_numero: numero || null,
           sync_status: "ENVIANDO",
           sync_lock_em: new Date().toISOString(),
         })
@@ -449,8 +484,8 @@ export async function sincronizarVenda(
       ok: true,
       vendaId,
       contaAzulId: idVendaCa ?? undefined,
-      numero,
       rateio,
+      numero,
       aviso,
     };
   } catch (e: unknown) {
