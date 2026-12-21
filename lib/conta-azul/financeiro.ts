@@ -92,13 +92,12 @@ export function agruparRateio(
     }
   >();
 
-  for (const l of linhas) {
+    for (const l of linhas) {
     const idCategoria = l.id_categoria;
     if (!idCategoria) continue;
 
-    // Só UUID de verdade entra no payload. Foi assim que "<uuid_atacado>"
-    // virou 400 no POST.
-    exigirUuid(idCategoria, `id_categoria do rateio (${l.nome ?? "item"})`);
+    // Só UUID de verdade entra no payload.
+    exigirUuid(idCategoria, "id_categoria do rateio");
 
     const valor = centavos(l.valor);
     if (valor === 0) continue;
@@ -122,7 +121,7 @@ export function agruparRateio(
 
     const idCentro = l.id_centro_custo;
     if (idCentro) {
-      exigirUuid(idCentro, `id_centro_custo do rateio (${l.nome ?? "item"})`);
+      exigirUuid(idCentro, "id_centro_custo do rateio");
       if (!g.centros.has(idCentro)) g.ordemCentros.push(idCentro);
       g.centros.set(idCentro, (g.centros.get(idCentro) ?? 0) + valor);
     }
